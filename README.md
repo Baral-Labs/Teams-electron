@@ -67,11 +67,24 @@ adding that exact HTTPS hostname to `AUTH_HOSTS`; do not allow arbitrary domains
 Some organizations require an approved browser or managed client. This wrapper
 does not bypass Conditional Access, device compliance, or other sign-in policies.
 
+### Passkey sign-in limitation
+
+The wrapper does not currently support macOS platform passkeys or Touch ID for
+Microsoft sign-in. Its Electron WebAuthn platform authenticator is not configured;
+using an existing system passkey also requires Microsoft to authorize the app's
+signed identity for its login domain. Choose another sign-in method if your
+organization permits it. Otherwise, use a supported browser or Microsoft client.
+Signing in through a separate browser does not sign in this wrapper.
+
 ## Calls, permissions, and limitations
 
 Camera/microphone access is restricted to Teams pages and uses macOS permission
 prompts. Teams can request notifications. Actual calling and notification behavior
 depends on Teams web, your account, and macOS settings; verify these after signing in.
+The wrapper grants web notification requests from Teams origins, but macOS controls
+whether alerts are displayed in **System Settings > Notifications > Teams**.
+Teams' own **Settings > Notifications and activity** controls which events generate
+notifications. Closing the window keeps the app running; quitting it stops it.
 Screen sharing uses the macOS system picker when available (macOS 15+); if the
 picker is unavailable, the request fails visibly rather than choosing a screen
 automatically. System audio sharing is not guaranteed.
