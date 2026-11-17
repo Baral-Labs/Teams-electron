@@ -1,0 +1,39 @@
+{
+  "name": "teams-desktop-wrapper",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unofficial macOS Teams web wrapper with default-browser external links",
+  "main": "src/main.cjs",
+  "author": "Local development",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/policy.test.cjs",
+    "test:electron": "electron test/smoke.cjs",
+    "pack": "electron-builder --mac --dir --publish never",
+    "dist": "electron-builder --mac dmg --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.3.3",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "local.teams.desktopwrapper",
+    "productName": "Teams Wrapper",
+    "publish": null,
+    "asar": true,
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.business",
+      "identity": "-",
+      "hardenedRuntime": true,
+      "extendInfo": {
+        "NSCameraUsageDescription": "Allow Teams to use your camera during meetings.",
+        "NSMicrophoneUsageDescription": "Allow Teams to use your microphone during calls and meetings.",
+        "NSScreenCaptureUsageDescription": "Allow Teams to share your screen during meetings."
+      }
+    }
+  }
+}

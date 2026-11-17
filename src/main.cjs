@@ -1,0 +1,192 @@
+const {
+  app, BrowserWindow, dialog, Menu, session, shell, systemPreferences,
+} = require('electron');
+const {
+  TEAMS_URL, classifyURL, isTeamsURL, browserUserAgent,
+} = require('./policy.cjs');
+
+const PARTITION = 'persist:teams';
+const WEB_PREFERENCES = {
+  nodeIntegration: false,
+  nodeIntegrationInSubFrames: false,
+  contextIsolation: true,
+  sandbox: true,
+  webSecurity: true,
+  allowRunningInsecureContent: false,
+  webviewTag: false,
+  partition: PARTITION,
+};
+
+function reportError(title, error) {
+  console.error(title, error);
+  dialog.showErrorBox(title, error.message || String(error));
+}
+
+function openExternal(url) {
+  // Validate again at the privileged API boundary.
+  if (classifyURL(url) !== 'external') {
+    reportError('Link blocked', new Error('This link is not a supported browser or email link.'));
+    return;
+  }
+  shell.openExternal(url).catch((error) => reportError('Could not open link', error));
+}
+
+function configureWebContents(contents, options = {}) {
+  const launch = options.openExternal || openExternal;
+  const blocked = options.onBlocked || (() => {
+    reportError('Link blocked', new Error(
+      'Only web, email, and telephone links can open outside Teams. Custom app protocols are disabled.',
+    ));
+  });
+  const route = (event, url) => {
+    const action = classifyURL(url);
+    if (action === 'internal') return;
+    event.preventDefault();
+    if (action === 'external') launch(url);
+    else blocked(url);
+  };
+  contents.on('will-navigate', route);
+  contents.on('will-redirect', route);
+  contents.on('will-attach-webview', (event) => event.preventDefault());
+  contents.setWindowOpenHandler(({ url }) => {
+    const action = classifyURL(url);
+    // OAuth libraries may open a blank window before assigning its sign-in URL.
+    const authPlaceholder = url === 'about:blank' &&
+      classifyURL(contents.getURL()) === 'internal';
+    if (action === 'internal' || authPlaceholder) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 1000,
+          height: 760,
+          autoHideMenuBar: true,
+          webPreferences: { ...WEB_PREFERENCES, session: contents.session },
+        },
+      };
+    }
+    if (action === 'external') launch(url);
+    else blocked(url);
+    return { action: 'deny' };
+  });
+}
+
+function configureSession(teamsSession) {
+  teamsSession.setUserAgent(browserUserAgent(teamsSession.getUserAgent()));
+  const allowed = new Set([
+    'media', 'display-capture', 'notifications', 'fullscreen', 'clipboard-sanitized-write',
+  ]);
+  teamsSession.setPermissionCheckHandler((contents, permission, origin) => {
+    return Boolean(contents && isTeamsURL(contents.getURL()) &&
+      isTeamsURL(origin) && allowed.has(permission));
+  });
+  teamsSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    if (!contents || !isTeamsURL(contents.getURL()) ||
+        !isTeamsURL(details.requestingUrl) || !allowed.has(permission)) {
+      console.warn(`Permission denied: ${permission}`);
+      callback(false);
+      return;
+    }
+    if (permission !== 'media') {
+      callback(true);
+      return;
+    }
+    const types = details.mediaTypes || [];
+    if (!types.length || types.some((type) => !['audio', 'video'].includes(type))) {
+      console.warn('Permission denied: unspecified media type');
+      callback(false);
+      return;
+    }
+    Promise.all(types.map((type) => {
+      return systemPreferences.askForMediaAccess(type === 'audio' ? 'microphone' : 'camera');
+    })).then((results) => callback(results.every(Boolean))).catch((error) => {
+      callback(false);
+      reportError('Could not request media access', error);
+    });
+  });
+  // macOS 15+ supplies the OS picker. Never silently select a screen.
+  teamsSession.setDisplayMediaRequestHandler((_request, callback) => {
+    callback({});
+    reportError('Screen sharing unavailable', new Error(
+      'The macOS system screen picker is unavailable. Use macOS 15 or later and allow screen recording in System Settings.',
+    ));
+  }, { useSystemPicker: true });
+  teamsSession.on('will-download', (_event, item) => {
+    item.setSaveDialogOptions({ title: 'Save Teams download' });
+    item.once('done', (_downloadEvent, state) => {
+      if (state !== 'completed' && state !== 'cancelled') {
+        reportError('Download failed', new Error(`The download was ${state}. Please try again.`));
+      }
+    });
+  });
+}
+
+function start() {
+  app.setName('Teams Wrapper');
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    return;
+  }
+  let mainWindow = null;
+  let quitting = false;
+  const focusMain = () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  };
+  app.on('second-instance', focusMain);
+  app.on('before-quit', () => { quitting = true; });
+  app.on('browser-window-created', (_event, window) => {
+    configureWebContents(window.webContents);
+  });
+  app.whenReady().then(() => {
+    configureSession(session.fromPartition(PARTITION));
+    const loadTeams = () => {
+      mainWindow.loadURL(TEAMS_URL).catch((error) => {
+        if (error.code !== 'ERR_ABORTED') reportError('Could not load Teams', error);
+      });
+    };
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu' },
+      { role: 'editMenu' },
+      { label: 'View', submenu: [
+        { role: 'reload' }, { role: 'forceReload' },
+        { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
+        { type: 'separator' }, { role: 'togglefullscreen' },
+      ] },
+      { label: 'Teams', submenu: [
+        { label: 'Go to Teams Home', click: loadTeams },
+        { label: 'Show Teams', accelerator: 'CmdOrCtrl+Shift+T', click: focusMain },
+      ] },
+      { role: 'windowMenu' },
+    ]));
+    mainWindow = new BrowserWindow({
+      title: 'Teams Wrapper',
+      width: 1360,
+      height: 900,
+      minWidth: 800,
+      minHeight: 600,
+      backgroundColor: '#1f1f1f',
+      webPreferences: { ...WEB_PREFERENCES },
+    });
+    mainWindow.on('close', (event) => {
+      if (!quitting) {
+        event.preventDefault();
+        mainWindow.hide();
+      }
+    });
+    mainWindow.webContents.on('render-process-gone', (_event, details) => {
+      reportError('Teams stopped responding', new Error(
+        `The Teams renderer exited (${details.reason}). Use Teams > Go to Teams Home to reload.`,
+      ));
+    });
+    app.on('activate', focusMain);
+    loadTeams();
+  }).catch((error) => {
+    reportError('Could not start Teams Wrapper', error);
+    app.quit();
+  });
+}
+
+module.exports = { configureWebContents, configureSession, WEB_PREFERENCES };
+if (require.main === module) start();

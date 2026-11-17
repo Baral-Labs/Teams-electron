@@ -1,0 +1,85 @@
+# Teams Wrapper for macOS
+
+An unofficial Electron desktop shell for Teams on the web. It bundles Chromium;
+Edge and an installed PWA are not required. This is not a replacement implementation
+of Teams or a Microsoft-supported Teams client.
+
+## Run
+
+Requires Node.js 22.12+ and npm.
+
+```sh
+npm ci
+npm start
+```
+
+Sign in to Teams in the app window. Cookies and local storage persist across restarts
+in the app's macOS Application Support directory, separately from your browser.
+Closing the main window keeps Teams running; click the Dock icon to reopen it.
+Use **Teams Wrapper > Quit** or **Cmd+Q** to exit.
+
+## Install as a macOS app
+
+```sh
+npm run pack
+```
+
+Copy `Teams Wrapper.app` from `dist/mac-arm64/` (Apple Silicon) or `dist/mac/`
+(Intel) into `/Applications`. Build on the Mac architecture you intend to use.
+For a disk image, run `npm run dist`.
+
+Builds use local ad-hoc signing, not an Apple Developer identity or notarization.
+macOS may require approving a
+local build in **System Settings > Privacy & Security**. Do not disable Gatekeeper
+globally. Distributed builds should be signed and notarized; replace the
+`build.mac.identity` setting with your own Developer ID configuration for distribution.
+
+## Links and sign-in
+
+- Teams pages stay inside the app; external HTTP/HTTPS links open through macOS
+  in your default browser. SharePoint and Office document links count as external.
+- Microsoft Safe Links open in that browser unchanged, preserving your organization's
+  link protection. Email and telephone links use their default macOS applications.
+- Microsoft sign-in pages and sign-in popups stay inside the app so cookies and
+  authentication callbacks work. Blank authentication popups are permitted only
+  from Teams or Microsoft sign-in pages. Popup windows have the same navigation rules.
+- File, JavaScript, data, and custom app-protocol links are blocked. The app does not
+  register `msteams:` or try to launch the official Teams client.
+
+The explicit Teams and Microsoft sign-in hostname lists live in `src/policy.cjs`.
+Federated sign-in using an organization's own identity-provider domain may require
+adding that exact HTTPS hostname to `AUTH_HOSTS`; do not allow arbitrary domains.
+Some organizations require an approved browser or managed client. This wrapper
+does not bypass Conditional Access, device compliance, or other sign-in policies.
+
+## Calls, permissions, and limitations
+
+Camera/microphone access is restricted to Teams pages and uses macOS permission
+prompts. Teams can request notifications. Actual calling and notification behavior
+depends on Teams web, your account, and macOS settings; verify these after signing in.
+Screen sharing uses the macOS system picker when available (macOS 15+); if the
+picker is unavailable, the request fails visibly rather than choosing a screen
+automatically. System audio sharing is not guaranteed.
+
+No page has Node.js access or a privileged preload bridge. Chromium sandboxing,
+context isolation, TLS validation, and web security remain enabled. The user agent
+uses the bundled Chromium version without Electron/app tokens for web compatibility;
+this does not make Electron an officially supported Microsoft browser.
+
+Only the navigation and packaging behavior can be checked without your account.
+Authenticated sign-in, calls, notifications, and sharing need a manual check.
+Microsoft documents Teams web's supported browsers and feature limitations here:
+<https://learn.microsoft.com/en-us/microsoftteams/teams-client-web>.
+
+There is no automatic updater. Keep Electron current, rebuild, and replace the
+installed app to receive Chromium security fixes.
+
+## Development checks
+
+```sh
+npm test
+npm run test:electron
+```
+
+The Electron smoke test uses a temporary profile, intercepts external links rather
+than launching a real browser, and never signs into Teams.
