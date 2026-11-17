@@ -50,4 +50,8 @@ test('user agent retains bundled Chromium identity without Electron app tokens',
     browserUserAgent('Mozilla/5.0 Chrome/154.0.0.0 teams-desktop-wrapper/0.1.0 Electron/45.3.3 Safari/537.36'),
     'Mozilla/5.0 Chrome/154.0.0.0 Safari/537.36',
   );
+  assert.equal(
+    browserUserAgent('Mozilla/5.0 Teams/0.1.0 Chrome/154.0.0.0 Electron/45.3.3 Safari/537.36'),
+    'Mozilla/5.0 Chrome/154.0.0.0 Safari/537.36',
+  );
 });

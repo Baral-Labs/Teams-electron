@@ -9,6 +9,7 @@
     "start": "electron .",
     "test": "node --test test/policy.test.cjs",
     "test:electron": "electron test/smoke.cjs",
+    "test:live": "electron test/live.cjs",
     "pack": "electron-builder --mac --dir --publish never",
     "dist": "electron-builder --mac dmg --publish never"
   },

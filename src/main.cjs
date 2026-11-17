@@ -44,14 +44,16 @@ function openExternal(url) {
 }
 
 function configureWebContents(contents, options = {}) {
+  contents.setUserAgent(browserUserAgent(contents.session.getUserAgent()));
   const launch = options.openExternal || openExternal;
   const blocked = options.onBlocked || reportBlockedLink;
-  const route = (event, url) => {
-    const action = classifyURL(url);
+  const route = (event) => {
+    if (!event.isMainFrame) return;
+    const action = classifyURL(event.url);
     if (action === 'internal') return;
     event.preventDefault();
-    if (action === 'external') launch(url);
-    else blocked(url);
+    if (action === 'external') launch(event.url);
+    else blocked(event.url);
   };
   contents.on('will-navigate', route);
   contents.on('will-redirect', route);

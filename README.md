@@ -46,6 +46,8 @@ this wrapper is unofficial and is not affiliated with or endorsed by Microsoft.
 
 - Teams pages stay inside the app; external HTTP/HTTPS links open through macOS
   in your default browser. SharePoint and Office document links count as external.
+  Embedded frame redirects stay in the app rather than opening browser windows;
+  Teams and its authentication providers can use these frames during sign-in.
 - Microsoft Safe Links open in that browser unchanged, preserving your organization's
   link protection. Email and telephone links use their default macOS applications.
 - Microsoft sign-in pages and sign-in popups stay inside the app so cookies and
@@ -92,7 +94,11 @@ installed app to receive Chromium security fixes.
 ```sh
 npm test
 npm run test:electron
+npm run test:live
 ```
 
 The Electron smoke test uses a temporary profile, intercepts external links rather
 than launching a real browser, and never signs into Teams.
+The live test also uses a temporary profile and checks that Microsoft's sign-in
+page stays stable; it requires network access but does not enter credentials.
+It cannot verify an authenticated account or an organization's sign-in policy.

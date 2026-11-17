@@ -42,7 +42,7 @@ function classifyURL(value) {
 }
 
 function browserUserAgent(value) {
-  return value.replace(/\s(?:Electron|teams-desktop-wrapper)\/[^\s]+/g, '');
+  return value.replace(/\s(?:Electron|teams-desktop-wrapper|Teams(?:[ -]Wrapper)?)\/[^\s]+/gi, '');
 }
 
 module.exports = { TEAMS_URL, classifyURL, isTeamsURL, browserUserAgent };

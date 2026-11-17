@@ -1,17 +1,21 @@
 const assert = require('node:assert/strict');
 const { mkdtemp, rm } = require('node:fs/promises');
+const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, session } = require('electron');
 const { configureWebContents, configureSession, WEB_PREFERENCES } = require('../src/main.cjs');
 const { TEAMS_URL } = require('../src/policy.cjs');
 
 let profile;
 let window;
+let server;
 app.on('window-all-closed', () => {});
 async function run() {
   profile = await mkdtemp(join(tmpdir(), 'teams-wrapper-smoke-'));
   app.setPath('userData', profile);
+  app.setPath('sessionData', profile);
+  app.setName('Teams');
   await app.whenReady();
   const opened = [];
   const blocked = [];
@@ -19,6 +23,7 @@ async function run() {
     openExternal: (url) => opened.push(url),
     onBlocked: (url) => blocked.push(url),
   };
+  let iframeLoaded = false;
   let useDefaultBlocking = false;
   app.on('browser-window-created', (_event, child) => {
     configureWebContents(child.webContents, {
@@ -26,21 +31,39 @@ async function run() {
       onBlocked: useDefaultBlocking ? undefined : options.onBlocked,
     });
   });
+  const testSession = session.fromPartition('smoke-test');
+  configureSession(testSession);
+  const requestUserAgents = [];
+  server = createServer((request, response) => {
+    requestUserAgents.push(request.headers['user-agent']);
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end('<!doctype html><title>User agent check</title>');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const testServerURL = `http://127.0.0.1:${server.address().port}/`;
   window = new BrowserWindow({
     show: false,
     webPreferences: { ...WEB_PREFERENCES, partition: 'smoke-test' },
   });
-  const testSession = window.webContents.session;
-  configureSession(testSession);
   await testSession.protocol.handle('https', (request) => {
     const url = new URL(request.url);
     if (url.pathname === '/redirect') {
       return Response.redirect('https://example.com/from-redirect');
     }
+    if (url.pathname === '/iframe-test') {
+      return new Response('<iframe src="https://login.microsoftonline.com/iframe-redirect"></iframe>', {
+        headers: { 'content-type': 'text/html' },
+      });
+    }
+    if (url.pathname === '/iframe-redirect') {
+      return Response.redirect('https://example.com/iframe-destination');
+    }
+    if (url.pathname === '/iframe-destination') iframeLoaded = true;
     return new Response('<!doctype html><title>Teams mock</title>', {
       headers: { 'content-type': 'text/html' },
     });
   });
+  await window.loadURL(testServerURL);
   await window.loadURL(TEAMS_URL);
   assert.equal(await window.webContents.executeJavaScript('typeof require'), 'undefined');
   assert.equal(window.webContents.getLastWebPreferences().sandbox, true);
@@ -81,10 +104,14 @@ async function run() {
   const popup = BrowserWindow.getAllWindows().find((item) => item !== window);
   assert.equal(popup.webContents.getLastWebPreferences().sandbox, true);
   assert.equal(popup.webContents.session, testSession);
+  await popup.loadURL(testServerURL);
   await window.webContents.executeJavaScript(
     'window.auth.location.href = "https://login.microsoftonline.com/signin"',
   );
   await waitFor(() => popup.webContents.getURL() === 'https://login.microsoftonline.com/signin');
+  assert.ok(requestUserAgents.length >= 2);
+  assert.ok(requestUserAgents.every((agent) => agent && !/\b(?:Electron|Teams)\//i.test(agent)),
+    'Both main and popup requests must use the browser user agent');
   await popup.webContents.executeJavaScript(
     'location.href = "https://example.com/from-auth-popup"',
   );
@@ -154,6 +181,12 @@ async function run() {
     console.warn = originalWarn;
     dialog.showErrorBox = originalShowErrorBox;
   }
+
+  await probeWindow.loadURL('https://teams.cloud.microsoft/iframe-test');
+  await waitFor(() => iframeLoaded || opened.length > 4);
+  assert.equal(iframeLoaded, true, 'Embedded auth redirects must stay in the iframe');
+  assert.equal(opened.length, 4, 'Embedded redirects must not open the default browser');
+
   console.log('Electron smoke test passed: navigation, popup storm protection, isolation, and protocol blocking.');
 }
 
@@ -171,6 +204,7 @@ async function finish(code) {
   clearTimeout(timeout);
   for (const item of BrowserWindow.getAllWindows()) item.destroy();
   try {
+    if (server) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     if (app.isReady()) await require('electron').session.fromPartition('smoke-test').clearStorageData();
     // Remove only the unique temporary profile created by this smoke test.
     if (profile) await rm(profile, { recursive: true, force: true });
