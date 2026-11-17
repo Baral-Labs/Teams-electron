@@ -18,7 +18,7 @@
   },
   "build": {
     "appId": "local.teams.desktopwrapper",
-    "productName": "Teams Wrapper",
+    "productName": "Teams",
     "publish": null,
     "asar": true,
     "files": [

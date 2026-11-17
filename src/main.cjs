@@ -1,6 +1,8 @@
 const {
   app, BrowserWindow, dialog, Menu, session, shell, systemPreferences,
 } = require('electron');
+const { mkdirSync } = require('node:fs');
+const { join } = require('node:path');
 const {
   TEAMS_URL, classifyURL, isTeamsURL, browserUserAgent,
 } = require('./policy.cjs');
@@ -121,7 +123,14 @@ function configureSession(teamsSession) {
 }
 
 function start() {
-  app.setName('Teams Wrapper');
+  // Keep the original profile when changing the display name.
+  if (!app.commandLine.hasSwitch('user-data-dir')) {
+    const userData = join(app.getPath('appData'), 'Teams Wrapper');
+    mkdirSync(userData, { recursive: true });
+    app.setPath('userData', userData);
+    app.setPath('sessionData', userData);
+  }
+  app.setName('Teams');
   if (!app.requestSingleInstanceLock()) {
     app.quit();
     return;
@@ -161,7 +170,7 @@ function start() {
       { role: 'windowMenu' },
     ]));
     mainWindow = new BrowserWindow({
-      title: 'Teams Wrapper',
+      title: 'Teams',
       width: 1360,
       height: 900,
       minWidth: 800,
@@ -183,7 +192,7 @@ function start() {
     app.on('activate', focusMain);
     loadTeams();
   }).catch((error) => {
-    reportError('Could not start Teams Wrapper', error);
+    reportError('Could not start Teams', error);
     app.quit();
   });
 }

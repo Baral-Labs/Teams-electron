@@ -1,4 +1,4 @@
-# Teams Wrapper for macOS
+# Teams for macOS (unofficial Electron wrapper)
 
 An unofficial Electron desktop shell for Teams on the web. It bundles Chromium;
 Edge and an installed PWA are not required. This is not a replacement implementation
@@ -14,9 +14,10 @@ npm start
 ```
 
 Sign in to Teams in the app window. Cookies and local storage persist across restarts
-in the app's macOS Application Support directory, separately from your browser.
+in `~/Library/Application Support/Teams Wrapper`, separately from your browser.
+This original storage location is retained after renaming the app to preserve sign-in.
 Closing the main window keeps Teams running; click the Dock icon to reopen it.
-Use **Teams Wrapper > Quit** or **Cmd+Q** to exit.
+Use **Teams > Quit Teams** or **Cmd+Q** to exit.
 
 ## Install as a macOS app
 
@@ -24,7 +25,7 @@ Use **Teams Wrapper > Quit** or **Cmd+Q** to exit.
 npm run pack
 ```
 
-Copy `Teams Wrapper.app` from `dist/mac-arm64/` (Apple Silicon) or `dist/mac/`
+Copy `Teams.app` from `dist/mac-arm64/` (Apple Silicon) or `dist/mac/`
 (Intel) into `/Applications`. Build on the Mac architecture you intend to use.
 For a disk image, run `npm run dist`.
 
