@@ -3,8 +3,10 @@ const { mkdtemp, rm } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { app, BrowserWindow, dialog, session, systemPreferences } = require('electron');
-const { configureWebContents, configureSession, WEB_PREFERENCES } = require('../src/main.cjs');
+const { app, BrowserWindow, dialog, Notification, session, systemPreferences } = require('electron');
+const {
+  configureWebContents, configureSession, createTeamsWindow, sendTestNotification, WEB_PREFERENCES,
+} = require('../src/main.cjs');
 const { TEAMS_URL } = require('../src/policy.cjs');
 
 let profile;
@@ -230,7 +232,72 @@ async function run() {
   } finally {
     systemPreferences.askForMediaAccess = originalAskForMediaAccess;
   }
-  console.log('Electron smoke test passed: navigation, popup storm protection, isolation, and protocol blocking.');
+
+  const teamsSession = session.fromPartition('persist:teams');
+  configureSession(teamsSession);
+  teamsSession.protocol.handle('https', () => new Response('<title>Teams mock</title>', {
+    headers: { 'content-type': 'text/html' },
+  }));
+  const callWindow = createTeamsWindow(false);
+  const chatWindow = createTeamsWindow(false);
+  await Promise.all([callWindow.loadURL(TEAMS_URL), chatWindow.loadURL(TEAMS_URL)]);
+  assert.equal(callWindow.webContents.session, chatWindow.webContents.session);
+  assert.notEqual(callWindow.getTitle(), chatWindow.getTitle());
+  assert.match(callWindow.getTitle(), /Window 1$/);
+  assert.match(chatWindow.getTitle(), /Window 2$/);
+  systemPreferences.askForMediaAccess = async () => true;
+  try {
+    await callWindow.webContents.executeJavaScript(`navigator.mediaDevices
+      .getUserMedia({audio: true, video: true})
+      .then(stream => { window.testStream = stream; })`);
+    await chatWindow.loadURL('https://teams.cloud.microsoft/chat');
+    assert.equal(callWindow.webContents.getURL(), TEAMS_URL);
+    assert.deepEqual(await callWindow.webContents.executeJavaScript(
+      'window.testStream.getTracks().map(track => track.readyState)',
+    ), ['live', 'live']);
+    await chatWindow.webContents.executeJavaScript(
+      'window.open("https://example.com/second-window", "_blank")',
+    );
+    await waitFor(() => opened.length === 5);
+    assert.equal(opened[4], 'https://example.com/second-window');
+    chatWindow.close();
+    assert.equal(callWindow.isDestroyed(), false);
+    assert.deepEqual(await callWindow.webContents.executeJavaScript(
+      'window.testStream.getTracks().map(track => track.readyState)',
+    ), ['live', 'live']);
+    await callWindow.webContents.executeJavaScript(
+      'window.testStream.getTracks().forEach(track => track.stop())',
+    );
+  } finally {
+    systemPreferences.askForMediaAccess = originalAskForMediaAccess;
+    if (!chatWindow.isDestroyed()) chatWindow.destroy();
+    if (!callWindow.isDestroyed()) callWindow.destroy();
+  }
+  const originalNotificationShow = Notification.prototype.show;
+  const originalNotificationSupported = Notification.isSupported;
+  const originalNotificationError = dialog.showErrorBox;
+  let notification;
+  let focusCount = 0;
+  const notificationErrors = [];
+  Notification.isSupported = () => true;
+  Notification.prototype.show = function () { notification = this; };
+  dialog.showErrorBox = (title, message) => notificationErrors.push({ title, message });
+  try {
+    sendTestNotification(() => { focusCount++; });
+    assert.equal(notification.title, 'Teams');
+    assert.match(notification.body, /Test notification/);
+    notification.emit('click', {});
+    assert.equal(focusCount, 1);
+    notification.emit('failed', {}, 'Native delivery failed');
+    assert.deepEqual(notificationErrors, [{
+      title: 'Test notification failed', message: 'Native delivery failed',
+    }]);
+  } finally {
+    Notification.prototype.show = originalNotificationShow;
+    Notification.isSupported = originalNotificationSupported;
+    dialog.showErrorBox = originalNotificationError;
+  }
+  console.log('Electron smoke test passed: navigation, permissions, notifications, and independent Teams windows.');
 }
 
 const timeout = setTimeout(() => {

@@ -19,6 +19,13 @@ This original storage location is retained after renaming the app to preserve si
 Closing the main window keeps Teams running; click the Dock icon to reopen it.
 Use **Teams > Quit Teams** or **Cmd+Q** to exit.
 
+Use **Teams** (the menu next to View) **> New Teams Window** or **Cmd+Shift+N**
+to open another window with the same sign-in. Keep a call in one window and
+open chat in the other; use the **Window** menu to switch between numbered
+windows. Open the second window before navigating away from the call. Teams
+does not automatically move an existing call into a different window, and
+multiple windows during an authenticated call have not been verified.
+
 ## Install as a macOS app
 
 ```sh
@@ -53,8 +60,9 @@ this wrapper is unofficial and is not affiliated with or endorsed by Microsoft.
 - Microsoft sign-in pages and sign-in popups stay inside the app so cookies and
   authentication callbacks work. Blank authentication popups are permitted only
   from Teams or Microsoft sign-in pages. Popup windows have the same navigation rules.
-  At most one Teams or sign-in popup can be open at a time; close it before starting
-  another sign-in. Repeated popup requests are suppressed to prevent window storms.
+  At most one web-initiated Teams or sign-in popup can be open at a time; close it
+  before starting another sign-in. Repeated popup requests are suppressed to prevent
+  window storms. The **New Teams Window** command is not subject to this limit.
 - File, JavaScript, data, and custom app-protocol links are blocked. The app does not
   register `msteams:` or try to launch the official Teams client. Blocked requests
   produce a console warning once per protocol per app run, not a modal alert;
@@ -86,6 +94,9 @@ Teams can request notifications. Actual calling and notification behavior
 depends on Teams web, your account, and macOS settings; verify these after signing in.
 The wrapper grants web notification requests from Teams origins, but macOS controls
 whether alerts are displayed in **System Settings > Notifications > Teams**.
+Use **Teams** (the menu next to View) **> Send Test Notification** to request a
+test notification; macOS may ask for permission the first time. If no alert appears,
+check macOS notification settings and Focus mode.
 Teams' own **Settings > Notifications and activity** controls which events generate
 notifications. Closing the window keeps the app running; quitting it stops it.
 Screen sharing uses the macOS system picker when available (macOS 15+); if the
@@ -116,5 +127,5 @@ npm run test:live
 The Electron smoke test uses a temporary profile, intercepts external links rather
 than launching a real browser, and never signs into Teams.
 The live test also uses a temporary profile and checks that Microsoft's sign-in
-page stays stable; it requires network access but does not enter credentials.
+page stays stable in two windows; it requires network access but does not enter credentials.
 It cannot verify an authenticated account or an organization's sign-in policy.

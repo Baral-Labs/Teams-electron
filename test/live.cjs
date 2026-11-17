@@ -60,7 +60,38 @@ async function run() {
   assert.deepEqual(externalOrigins, [], 'Sign-in must not open the default browser');
   assert.deepEqual(badUserAgents, [], 'Teams and sign-in windows must use a browser user agent');
   assert.equal(BrowserWindow.getAllWindows().length, 1, 'Sign-in must not create extra windows');
-  console.log('Live Teams entry reached a stable Microsoft sign-in form without opening browser windows.');
+
+  const secondWindow = new BrowserWindow({
+    show: false,
+    webPreferences: { ...WEB_PREFERENCES, partition: 'persist:live-test' },
+  });
+  assert.equal(secondWindow.webContents.session, window.webContents.session);
+  await secondWindow.loadURL(TEAMS_URL).catch((error) => {
+    if (error.code !== 'ERR_ABORTED') throw error;
+  });
+  const secondDeadline = Date.now() + 60000;
+  let bothStableSince;
+  while (Date.now() < secondDeadline) {
+    const forms = await Promise.all([window, secondWindow].map(async (item) => {
+      if (!item.webContents.getURL().startsWith('https://login.microsoftonline.com/')) return false;
+      return item.webContents.executeJavaScript(
+        'Boolean(document.querySelector("input[type=email]"))',
+      ).catch(() => false);
+    }));
+    if (forms.every(Boolean)) {
+      bothStableSince ??= Date.now();
+      if (Date.now() - bothStableSince >= 15000) break;
+    } else {
+      bothStableSince = undefined;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  assert.ok(bothStableSince && Date.now() - bothStableSince >= 15000,
+    'Two Teams windows did not remain stable on the Microsoft sign-in form');
+  assert.deepEqual(externalOrigins, [], 'Sign-in must not open the default browser');
+  assert.deepEqual(badUserAgents, [], 'Both windows must use a browser user agent');
+  assert.equal(BrowserWindow.getAllWindows().length, 2, 'No extra sign-in windows should open');
+  console.log('Two live Teams windows reached stable Microsoft sign-in forms in a shared session.');
 }
 
 run().then(() => finish(0), (error) => {

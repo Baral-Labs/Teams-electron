@@ -1,5 +1,5 @@
 const {
-  app, BrowserWindow, dialog, Menu, session, shell, systemPreferences,
+  app, BrowserWindow, dialog, Menu, Notification, session, shell, systemPreferences,
 } = require('electron');
 const { mkdirSync } = require('node:fs');
 const { join } = require('node:path');
@@ -20,6 +20,8 @@ const WEB_PREFERENCES = {
 };
 const reportedBlockedProtocols = new Set();
 let activePopup = null;
+let nextWindowNumber = 1;
+let testNotification = null;
 
 function reportError(title, error) {
   console.error(title, error);
@@ -110,6 +112,28 @@ async function requestMediaPermissions(types) {
   return allGranted;
 }
 
+function sendTestNotification(focusMain) {
+  if (!Notification.isSupported()) {
+    reportError('Notifications unavailable', new Error('macOS notifications are not supported.'));
+    return;
+  }
+  if (testNotification) testNotification.close();
+  const notification = new Notification({
+    title: 'Teams',
+    body: 'Test notification from the Teams wrapper.',
+  });
+  testNotification = notification;
+  notification.once('failed', (_event, error) => {
+    if (testNotification === notification) testNotification = null;
+    reportError('Test notification failed', new Error(error));
+  });
+  notification.once('close', () => {
+    if (testNotification === notification) testNotification = null;
+  });
+  notification.on('click', focusMain);
+  notification.show();
+}
+
 function configureSession(teamsSession) {
   teamsSession.setUserAgent(browserUserAgent(teamsSession.getUserAgent()));
   const allowed = new Set([
@@ -159,6 +183,30 @@ function configureSession(teamsSession) {
   });
 }
 
+function createTeamsWindow(show = true) {
+  const number = nextWindowNumber++;
+  const window = new BrowserWindow({
+    title: `Teams - Window ${number}`,
+    show,
+    width: 1360,
+    height: 900,
+    minWidth: 800,
+    minHeight: 600,
+    backgroundColor: '#1f1f1f',
+    webPreferences: { ...WEB_PREFERENCES },
+  });
+  window.on('page-title-updated', (event, title) => {
+    event.preventDefault();
+    window.setTitle(`${title || 'Teams'} - Window ${number}`);
+  });
+  window.webContents.on('render-process-gone', (_event, details) => {
+    reportError('Teams stopped responding', new Error(
+      `The Teams renderer exited (${details.reason}). Reload this window to try again.`,
+    ));
+  });
+  return window;
+}
+
 function start() {
   // Keep the original profile when changing the display name.
   if (!app.commandLine.hasSwitch('user-data-dir')) {
@@ -187,10 +235,15 @@ function start() {
   });
   app.whenReady().then(() => {
     configureSession(session.fromPartition(PARTITION));
-    const loadTeams = () => {
-      mainWindow.loadURL(TEAMS_URL).catch((error) => {
+    const loadTeams = (window) => {
+      window.loadURL(TEAMS_URL).catch((error) => {
         if (error.code !== 'ERR_ABORTED') reportError('Could not load Teams', error);
       });
+    };
+    const openTeamsWindow = () => {
+      const window = createTeamsWindow();
+      loadTeams(window);
+      return window;
     };
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { role: 'appMenu' },
@@ -201,9 +254,14 @@ function start() {
         { type: 'separator' }, { role: 'togglefullscreen' },
       ] },
       { label: 'Teams', submenu: [
-        { label: 'Go to Teams Home', click: loadTeams },
+        { label: 'New Teams Window', accelerator: 'CmdOrCtrl+Shift+N', click: openTeamsWindow },
+        { label: 'Go to Teams Home', click: () => {
+          const window = BrowserWindow.getFocusedWindow() || mainWindow;
+          loadTeams(window);
+        } },
         { label: 'Show Teams', accelerator: 'CmdOrCtrl+Shift+T', click: focusMain },
         { type: 'separator' },
+        { label: 'Send Test Notification', click: () => sendTestNotification(focusMain) },
         { label: 'Request Camera and Microphone Access...', click: () => {
           requestMediaPermissions(['camera', 'microphone']).then(() => {
             const camera = systemPreferences.getMediaAccessStatus('camera');
@@ -220,33 +278,21 @@ function start() {
       ] },
       { role: 'windowMenu' },
     ]));
-    mainWindow = new BrowserWindow({
-      title: 'Teams',
-      width: 1360,
-      height: 900,
-      minWidth: 800,
-      minHeight: 600,
-      backgroundColor: '#1f1f1f',
-      webPreferences: { ...WEB_PREFERENCES },
-    });
+    mainWindow = openTeamsWindow();
     mainWindow.on('close', (event) => {
       if (!quitting) {
         event.preventDefault();
         mainWindow.hide();
       }
     });
-    mainWindow.webContents.on('render-process-gone', (_event, details) => {
-      reportError('Teams stopped responding', new Error(
-        `The Teams renderer exited (${details.reason}). Use Teams > Go to Teams Home to reload.`,
-      ));
-    });
     app.on('activate', focusMain);
-    loadTeams();
   }).catch((error) => {
     reportError('Could not start Teams', error);
     app.quit();
   });
 }
 
-module.exports = { configureWebContents, configureSession, WEB_PREFERENCES };
+module.exports = {
+  configureWebContents, configureSession, createTeamsWindow, sendTestNotification, WEB_PREFERENCES,
+};
 if (require.main === module) start();
