@@ -31,6 +31,8 @@
       "icon": "build/teams.icns",
       "identity": "-",
       "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
         "NSCameraUsageDescription": "Allow Teams to use your camera during meetings.",
         "NSMicrophoneUsageDescription": "Allow Teams to use your microphone during calls and meetings.",

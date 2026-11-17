@@ -101,6 +101,15 @@ function configureWebContents(contents, options = {}) {
   });
 }
 
+async function requestMediaPermissions(types) {
+  let allGranted = true;
+  for (const type of types) {
+    const granted = await systemPreferences.askForMediaAccess(type);
+    if (!granted) allGranted = false;
+  }
+  return allGranted;
+}
+
 function configureSession(teamsSession) {
   teamsSession.setUserAgent(browserUserAgent(teamsSession.getUserAgent()));
   const allowed = new Set([
@@ -127,12 +136,11 @@ function configureSession(teamsSession) {
       callback(false);
       return;
     }
-    Promise.all(types.map((type) => {
-      return systemPreferences.askForMediaAccess(type === 'audio' ? 'microphone' : 'camera');
-    })).then((results) => callback(results.every(Boolean))).catch((error) => {
-      callback(false);
-      reportError('Could not request media access', error);
-    });
+    requestMediaPermissions(types.map((type) => type === 'audio' ? 'microphone' : 'camera'))
+      .then(callback).catch((error) => {
+        callback(false);
+        reportError('Could not request media access', error);
+      });
   });
   // macOS 15+ supplies the OS picker. Never silently select a screen.
   teamsSession.setDisplayMediaRequestHandler((_request, callback) => {
@@ -195,6 +203,20 @@ function start() {
       { label: 'Teams', submenu: [
         { label: 'Go to Teams Home', click: loadTeams },
         { label: 'Show Teams', accelerator: 'CmdOrCtrl+Shift+T', click: focusMain },
+        { type: 'separator' },
+        { label: 'Request Camera and Microphone Access...', click: () => {
+          requestMediaPermissions(['camera', 'microphone']).then(() => {
+            const camera = systemPreferences.getMediaAccessStatus('camera');
+            const microphone = systemPreferences.getMediaAccessStatus('microphone');
+            return dialog.showMessageBox(mainWindow, {
+              type: 'info',
+              title: 'Camera and Microphone Access',
+              message: `Camera: ${camera}\nMicrophone: ${microphone}`,
+              detail: 'If access is denied, check Privacy & Security in macOS System Settings.',
+              buttons: ['OK'],
+            });
+          }).catch((error) => reportError('Could not request media access', error));
+        } },
       ] },
       { role: 'windowMenu' },
     ]));

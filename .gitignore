@@ -5,3 +5,4 @@ dist/
 !/build/
 !/build/teams.png
 !/build/teams.icns
+!/build/entitlements.mac.plist

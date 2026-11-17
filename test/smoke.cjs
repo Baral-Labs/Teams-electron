@@ -3,7 +3,7 @@ const { mkdtemp, rm } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { app, BrowserWindow, dialog, session } = require('electron');
+const { app, BrowserWindow, dialog, session, systemPreferences } = require('electron');
 const { configureWebContents, configureSession, WEB_PREFERENCES } = require('../src/main.cjs');
 const { TEAMS_URL } = require('../src/policy.cjs');
 
@@ -11,6 +11,7 @@ let profile;
 let window;
 let server;
 app.on('window-all-closed', () => {});
+app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 async function run() {
   profile = await mkdtemp(join(tmpdir(), 'teams-wrapper-smoke-'));
   app.setPath('userData', profile);
@@ -187,6 +188,48 @@ async function run() {
   assert.equal(iframeLoaded, true, 'Embedded auth redirects must stay in the iframe');
   assert.equal(opened.length, 4, 'Embedded redirects must not open the default browser');
 
+  await probeWindow.loadURL(TEAMS_URL);
+  const mediaRequests = [];
+  let mediaRequestInFlight = false;
+  let denyCamera = false;
+  const originalAskForMediaAccess = systemPreferences.askForMediaAccess;
+  systemPreferences.askForMediaAccess = async (type) => {
+    assert.equal(mediaRequestInFlight, false, 'macOS permission prompts must not overlap');
+    mediaRequestInFlight = true;
+    mediaRequests.push(type);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    mediaRequestInFlight = false;
+    return !(denyCamera && type === 'camera');
+  };
+  try {
+    const result = await probeWindow.webContents.executeJavaScript(`navigator.mediaDevices
+      .getUserMedia({audio: true, video: true})
+      .then(stream => {
+        const kinds = stream.getTracks().map(track => track.kind).sort();
+        stream.getTracks().forEach(track => track.stop());
+        return kinds;
+      }, error => ({error: error.name}))`);
+    assert.deepEqual(result, ['audio', 'video']);
+    assert.deepEqual(mediaRequests, ['microphone', 'camera']);
+
+    denyCamera = true;
+    const deniedByMacOS = await probeWindow.webContents.executeJavaScript(`navigator.mediaDevices
+      .getUserMedia({video: true})
+      .then(stream => { stream.getTracks().forEach(track => track.stop()); return 'allowed'; },
+        error => error.name)`);
+    assert.equal(deniedByMacOS, 'NotAllowedError');
+    assert.deepEqual(mediaRequests, ['microphone', 'camera', 'camera']);
+
+    await probeWindow.loadURL('https://example.com/');
+    const denied = await probeWindow.webContents.executeJavaScript(`navigator.mediaDevices
+      .getUserMedia({audio: true})
+      .then(stream => { stream.getTracks().forEach(track => track.stop()); return 'allowed'; },
+        error => error.name)`);
+    assert.equal(denied, 'NotAllowedError');
+    assert.deepEqual(mediaRequests, ['microphone', 'camera', 'camera'], 'Untrusted pages must not request macOS access');
+  } finally {
+    systemPreferences.askForMediaAccess = originalAskForMediaAccess;
+  }
   console.log('Electron smoke test passed: navigation, popup storm protection, isolation, and protocol blocking.');
 }
 

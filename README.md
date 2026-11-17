@@ -79,7 +79,10 @@ Signing in through a separate browser does not sign in this wrapper.
 ## Calls, permissions, and limitations
 
 Camera/microphone access is restricted to Teams pages and uses macOS permission
-prompts. Teams can request notifications. Actual calling and notification behavior
+prompts. To request these permissions before joining a call, use **Teams > Request
+Camera and Microphone Access...**. If access was previously denied, enable it in
+**System Settings > Privacy & Security > Camera/Microphone**.
+Teams can request notifications. Actual calling and notification behavior
 depends on Teams web, your account, and macOS settings; verify these after signing in.
 The wrapper grants web notification requests from Teams origins, but macOS controls
 whether alerts are displayed in **System Settings > Notifications > Teams**.
