@@ -48,6 +48,13 @@ function openExternal(url) {
 
 function configureWebContents(contents, options = {}) {
   contents.setUserAgent(browserUserAgent(contents.session.getUserAgent()));
+  contents.on('before-input-event', (event, input) => {
+    if (process.platform !== 'darwin' || input.type !== 'keyDown' ||
+        !input.meta || input.control || input.alt || input.shift ||
+        input.key.toLowerCase() !== 'q') return;
+    event.preventDefault();
+    if (!input.isAutoRepeat) app.quit();
+  });
   const launch = options.openExternal || openExternal;
   const blocked = options.onBlocked || reportBlockedLink;
   const route = (event) => {
@@ -60,6 +67,9 @@ function configureWebContents(contents, options = {}) {
   };
   contents.on('will-navigate', route);
   contents.on('will-redirect', route);
+  contents.on('will-prevent-unload', (event) => {
+    if (options.allowUnload && options.allowUnload()) event.preventDefault();
+  });
   contents.on('will-attach-webview', (event) => event.preventDefault());
   contents.on('did-create-window', (window) => {
     if (!activePopup || activePopup.opener !== contents) return;
@@ -198,9 +208,8 @@ function createTeamsWindow(show = true) {
     backgroundColor: '#1f1f1f',
     webPreferences: { ...WEB_PREFERENCES },
   });
-  window.on('page-title-updated', (event, title) => {
+  window.on('page-title-updated', (event) => {
     event.preventDefault();
-    window.setTitle(`${title || 'Teams'} - Window ${number}`);
   });
   window.webContents.on('render-process-gone', (_event, details) => {
     reportError('Teams stopped responding', new Error(
@@ -225,6 +234,18 @@ function start() {
   }
   let mainWindow = null;
   let quitting = false;
+  let quitDeadline = 0;
+  let quitTimer = null;
+  let quitWarning = null;
+  const clearQuitWarning = () => {
+    clearTimeout(quitTimer);
+    quitDeadline = 0;
+    if (quitWarning && !quitWarning.window.isDestroyed() &&
+        quitWarning.window.getTitle() === quitWarning.text) {
+      quitWarning.window.setTitle(quitWarning.previousTitle);
+    }
+    quitWarning = null;
+  };
   const focusMain = () => {
     if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -232,9 +253,32 @@ function start() {
     mainWindow.focus();
   };
   app.on('second-instance', focusMain);
-  app.on('before-quit', () => { quitting = true; });
+  app.on('before-quit', (event) => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      quitting = true;
+      return;
+    }
+    if (Date.now() <= quitDeadline) {
+      clearQuitWarning();
+      quitting = true;
+      return;
+    }
+    event.preventDefault();
+    clearQuitWarning();
+    quitDeadline = Date.now() + 3000;
+    const warningWindow = BrowserWindow.getFocusedWindow() || mainWindow;
+    const previousTitle = warningWindow.getTitle();
+    const warning = 'Press Cmd+Q again to quit Teams';
+    quitWarning = { window: warningWindow, previousTitle, text: warning };
+    warningWindow.setTitle(warning);
+    if (warningWindow.isMinimized()) warningWindow.restore();
+    warningWindow.show();
+    warningWindow.focus();
+    shell.beep();
+    quitTimer = setTimeout(clearQuitWarning, 3000);
+  });
   app.on('browser-window-created', (_event, window) => {
-    configureWebContents(window.webContents);
+    configureWebContents(window.webContents, { allowUnload: () => quitting });
   });
   app.whenReady().then(() => {
     let settings = loadSettings(app.getPath('userData'));
@@ -328,7 +372,7 @@ function start() {
     app.on('activate', focusMain);
   }).catch((error) => {
     reportError('Could not start Teams', error);
-    app.quit();
+    app.exit(1);
   });
 }
 

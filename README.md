@@ -19,7 +19,8 @@ This original storage location is retained after renaming the app to preserve si
 Use **Cmd+W** to close the focused window. Closing the main window hides it and
 keeps Teams running; click the Dock icon to reopen it. Closing another window
 ends its session, including any call running in it.
-Use **Teams > Quit Teams** or **Cmd+Q** to exit.
+To quit, use **Teams > Quit Teams** or **Cmd+Q** twice within three seconds.
+The first attempt shows a warning in the focused window's title bar.
 
 Use **Teams** (the menu next to View) **> New Teams Window** or **Cmd+N**
 to open another window with the same sign-in. Keep a call in one window and

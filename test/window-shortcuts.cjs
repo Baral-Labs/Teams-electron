@@ -17,6 +17,11 @@ async function waitFor(predicate) {
   }
 }
 
+function pressQuit(window) {
+  window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Q', modifiers: ['meta'] });
+  window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Q', modifiers: ['meta'] });
+}
+
 async function run() {
   profile = await mkdtemp(join(tmpdir(), 'teams-shortcuts-'));
   app.commandLine.appendSwitch('user-data-dir', profile);
@@ -59,13 +64,57 @@ async function run() {
   await waitFor(() => BrowserWindow.getAllWindows().length === 2);
   const secondary = BrowserWindow.getAllWindows().find((item) => item !== main);
   await waitFor(() => !secondary.webContents.isLoading());
+  await secondary.webContents.executeJavaScript(
+    'window.onbeforeunload = event => { event.preventDefault(); event.returnValue = "Do not leave"; }; void 0;',
+    true,
+  );
+  let secondaryPrevented = false;
+  secondary.webContents.once('will-prevent-unload', () => { secondaryPrevented = true; });
+  secondary.close();
+  await waitFor(() => secondaryPrevented);
+  assert.equal(secondary.isDestroyed(), false, 'Normal window close must respect page unload protection');
+  await secondary.webContents.executeJavaScript('window.onbeforeunload = null');
   secondary.close();
   await waitFor(() => secondary.isDestroyed());
   assert.equal(main.isDestroyed(), false);
   main.close();
   await waitFor(() => !main.isVisible());
   assert.equal(main.isDestroyed(), false);
-  console.log('Window menu and close behavior verified.');
+  await main.webContents.executeJavaScript(
+    `window.addEventListener("keydown", event => event.preventDefault());
+     window.addEventListener("beforeunload", event => {
+       event.preventDefault();
+       event.returnValue = "Do not leave";
+     });`,
+    true,
+  );
+  let unloadPrevented = false;
+  main.webContents.on('will-prevent-unload', () => { unloadPrevented = true; });
+  pressQuit(main);
+  await waitFor(() => main.isVisible());
+  assert.equal(main.isVisible(), true);
+  assert.equal(main.isDestroyed(), false);
+  assert.equal(main.getTitle(), 'Press Cmd+Q again to quit Teams');
+  main.webContents.sendInputEvent({
+    type: 'keyDown', keyCode: 'Q', modifiers: ['meta', 'isautorepeat'],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(main.isDestroyed(), false, 'Holding Cmd+Q must not count as a second press');
+  await new Promise((resolve) => setTimeout(resolve, 3100));
+  assert.match(main.getTitle(), /^Teams - Window \d+$/);
+  pressQuit(main);
+  await waitFor(() => main.getTitle() === 'Press Cmd+Q again to quit Teams');
+  assert.equal(main.isDestroyed(), false, 'An expired first attempt must not quit');
+  const quit = new Promise((resolve) => {
+    app.once('will-quit', (event) => {
+      event.preventDefault();
+      resolve();
+    });
+  });
+  pressQuit(main);
+  await quit;
+  assert.equal(unloadPrevented, true, 'Confirmed quit must bypass a page blocking unload');
+  console.log('Window menu, close behavior and quit confirmation verified.');
 }
 
 run().then(() => finish(0), (error) => {
