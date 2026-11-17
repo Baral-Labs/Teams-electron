@@ -27,6 +27,7 @@
     ],
     "mac": {
       "category": "public.app-category.business",
+      "icon": "build/teams.icns",
       "identity": "-",
       "hardenedRuntime": true,
       "extendInfo": {

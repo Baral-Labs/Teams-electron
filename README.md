@@ -34,6 +34,13 @@ local build in **System Settings > Privacy & Security**. Do not disable Gatekeep
 globally. Distributed builds should be signed and notarized; replace the
 `build.mac.identity` setting with your own Developer ID configuration for distribution.
 
+The app icon is Microsoft's official Teams artwork, downloaded from the
+[Teams web manifest](https://teams.cloud.microsoft/v2/manifest.json):
+[1024-pixel macOS icon](https://teams.public.onecdn.static.microsoft/evergreen-assets/icons/apple/teams-icon-pwa-v2025-1024.png).
+The original is stored in `build/teams.png`; `build/teams.icns` is the macOS
+multi-resolution conversion. Microsoft retains rights to the Teams name and artwork;
+this wrapper is unofficial and is not affiliated with or endorsed by Microsoft.
+
 ## Links and sign-in
 
 - Teams pages stay inside the app; external HTTP/HTTPS links open through macOS
