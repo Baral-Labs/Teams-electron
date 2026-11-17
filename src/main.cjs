@@ -6,6 +6,7 @@ const { join } = require('node:path');
 const {
   TEAMS_URL, classifyURL, isTeamsURL, browserUserAgent,
 } = require('./policy.cjs');
+const { loadSettings, saveSettings } = require('./settings.cjs');
 
 const PARTITION = 'persist:teams';
 const WEB_PREFERENCES = {
@@ -134,18 +135,20 @@ function sendTestNotification(focusMain) {
   notification.show();
 }
 
-function configureSession(teamsSession) {
+function configureSession(teamsSession, notificationsEnabled = () => true) {
   teamsSession.setUserAgent(browserUserAgent(teamsSession.getUserAgent()));
   const allowed = new Set([
     'media', 'display-capture', 'notifications', 'fullscreen', 'clipboard-sanitized-write',
   ]);
   teamsSession.setPermissionCheckHandler((contents, permission, origin) => {
     return Boolean(contents && isTeamsURL(contents.getURL()) &&
-      isTeamsURL(origin) && allowed.has(permission));
+      isTeamsURL(origin) && allowed.has(permission) &&
+      (permission !== 'notifications' || notificationsEnabled()));
   });
   teamsSession.setPermissionRequestHandler((contents, permission, callback, details) => {
     if (!contents || !isTeamsURL(contents.getURL()) ||
-        !isTeamsURL(details.requestingUrl) || !allowed.has(permission)) {
+        !isTeamsURL(details.requestingUrl) || !allowed.has(permission) ||
+        (permission === 'notifications' && !notificationsEnabled())) {
       console.warn(`Permission denied: ${permission}`);
       callback(false);
       return;
@@ -234,7 +237,8 @@ function start() {
     configureWebContents(window.webContents);
   });
   app.whenReady().then(() => {
-    configureSession(session.fromPartition(PARTITION));
+    let settings = loadSettings(app.getPath('userData'));
+    configureSession(session.fromPartition(PARTITION), () => settings.notificationsEnabled);
     const loadTeams = (window) => {
       window.loadURL(TEAMS_URL).catch((error) => {
         if (error.code !== 'ERR_ABORTED') reportError('Could not load Teams', error);
@@ -276,6 +280,41 @@ function start() {
             });
           }).catch((error) => reportError('Could not request media access', error));
         } },
+      ] },
+      { label: 'Settings', submenu: [
+        {
+          label: 'Launch at Login',
+          type: 'checkbox',
+          enabled: process.platform === 'darwin' && app.isPackaged,
+          checked: app.getLoginItemSettings().openAtLogin,
+          click: (item) => {
+            try {
+              app.setLoginItemSettings({ openAtLogin: item.checked });
+              const actual = app.getLoginItemSettings().openAtLogin;
+              if (actual !== item.checked) {
+                throw new Error('macOS did not apply the login setting. Check System Settings > General > Login Items.');
+              }
+            } catch (error) {
+              item.checked = !item.checked;
+              reportError('Could not update launch at login', error);
+            }
+          },
+        },
+        {
+          label: 'Teams Notifications',
+          type: 'checkbox',
+          checked: settings.notificationsEnabled,
+          click: (item) => {
+            const updated = { ...settings, notificationsEnabled: item.checked };
+            try {
+              saveSettings(app.getPath('userData'), updated);
+              settings = updated;
+            } catch (error) {
+              item.checked = settings.notificationsEnabled;
+              reportError('Could not update notification setting', error);
+            }
+          },
+        },
       ] },
       { role: 'windowMenu' },
     ]));

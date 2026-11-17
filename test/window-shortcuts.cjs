@@ -1,9 +1,10 @@
 const assert = require('node:assert/strict');
-const { mkdtemp, rm } = require('node:fs/promises');
+const { mkdtemp, readFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { app, BrowserWindow, Menu, session } = require('electron');
 const { start } = require('../src/main.cjs');
+const { loadSettings } = require('../src/settings.cjs');
 
 let profile;
 app.on('window-all-closed', () => {});
@@ -22,6 +23,9 @@ async function run() {
   app.setPath('userData', profile);
   app.setPath('sessionData', profile);
   await app.whenReady();
+  let openAtLogin = false;
+  app.getLoginItemSettings = () => ({ openAtLogin });
+  app.setLoginItemSettings = (settings) => { openAtLogin = settings.openAtLogin; };
   await session.fromPartition('persist:teams').protocol.handle('https', () =>
     new Response('<title>Teams mock</title>', { headers: { 'content-type': 'text/html' } }));
   start();
@@ -33,6 +37,23 @@ async function run() {
   const newWindow = teamsMenu.items.find((item) => item.label === 'New Teams Window');
   assert.equal(newWindow.accelerator, 'CmdOrCtrl+N');
   assert.ok(teamsMenu.items.some((item) => item.role === 'close'));
+  const settingsMenu = Menu.getApplicationMenu().items.find((item) =>
+    item.submenu?.items.some((entry) => entry.label === 'Teams Notifications')).submenu;
+  const notifications = settingsMenu.items.find((item) => item.label === 'Teams Notifications');
+  const login = settingsMenu.items.find((item) => item.label === 'Launch at Login');
+  login.click(login, main, {});
+  assert.equal(openAtLogin, true);
+  login.click(login, main, {});
+  assert.equal(openAtLogin, false);
+  assert.equal(notifications.checked, true);
+  assert.equal(await main.webContents.executeJavaScript('Notification.requestPermission()'), 'granted');
+  notifications.click(notifications, main, {});
+  assert.equal(JSON.parse(await readFile(join(profile, 'settings.json'), 'utf8')).notificationsEnabled, false);
+  assert.equal(loadSettings(profile).notificationsEnabled, false);
+  assert.equal(await main.webContents.executeJavaScript('Notification.permission'), 'denied');
+  assert.equal(await main.webContents.executeJavaScript('Notification.requestPermission()'), 'denied');
+  notifications.click(notifications, main, {});
+  assert.equal(await main.webContents.executeJavaScript('Notification.permission'), 'granted');
 
   newWindow.click(newWindow, main, {});
   await waitFor(() => BrowserWindow.getAllWindows().length === 2);

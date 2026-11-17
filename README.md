@@ -96,6 +96,11 @@ Teams can request notifications. Actual calling and notification behavior
 depends on Teams web, your account, and macOS settings; verify these after signing in.
 The wrapper grants web notification requests from Teams origins, but macOS controls
 whether alerts are displayed in **System Settings > Notifications > Teams**.
+Use **Settings > Teams Notifications** to enable or disable Teams web notification
+permissions. This does not change macOS settings or the diagnostic test notification.
+Use **Settings > Launch at Login** to control whether the installed app starts when
+you sign in to macOS. macOS may require approval in **System Settings > General >
+Login Items**; this setting is unavailable when running Electron from the source.
 Use **Teams** (the menu next to View) **> Send Test Notification** to request a
 test notification; macOS may ask for permission the first time. If no alert appears,
 check macOS notification settings and Focus mode.
