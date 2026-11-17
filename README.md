@@ -52,7 +52,10 @@ this wrapper is unofficial and is not affiliated with or endorsed by Microsoft.
   authentication callbacks work. Blank authentication popups are permitted only
   from Teams or Microsoft sign-in pages. Popup windows have the same navigation rules.
 - File, JavaScript, data, and custom app-protocol links are blocked. The app does not
-  register `msteams:` or try to launch the official Teams client.
+  register `msteams:` or try to launch the official Teams client. Blocked requests
+  produce a console warning once per protocol per app run, not a modal alert;
+  repeated native-app probes cannot interrupt Teams. Only the protocol is logged,
+  never full URLs that could contain sign-in tokens.
 
 The explicit Teams and Microsoft sign-in hostname lists live in `src/policy.cjs`.
 Federated sign-in using an organization's own identity-provider domain may require

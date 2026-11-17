@@ -18,16 +18,25 @@ const WEB_PREFERENCES = {
   webviewTag: false,
   partition: PARTITION,
 };
+const reportedBlockedProtocols = new Set();
 
 function reportError(title, error) {
   console.error(title, error);
   dialog.showErrorBox(title, error.message || String(error));
 }
 
+function reportBlockedLink(url) {
+  const protocol = URL.canParse(url) ? new URL(url).protocol : 'invalid URL';
+  if (reportedBlockedProtocols.has(protocol)) return;
+  reportedBlockedProtocols.add(protocol);
+  // Pages may probe native-app protocols repeatedly. Never log sign-in URL contents.
+  console.warn(`Blocked navigation (${protocol}): unsupported links are not opened.`);
+}
+
 function openExternal(url) {
   // Validate again at the privileged API boundary.
   if (classifyURL(url) !== 'external') {
-    reportError('Link blocked', new Error('This link is not a supported browser or email link.'));
+    reportBlockedLink(url);
     return;
   }
   shell.openExternal(url).catch((error) => reportError('Could not open link', error));
@@ -35,11 +44,7 @@ function openExternal(url) {
 
 function configureWebContents(contents, options = {}) {
   const launch = options.openExternal || openExternal;
-  const blocked = options.onBlocked || (() => {
-    reportError('Link blocked', new Error(
-      'Only web, email, and telephone links can open outside Teams. Custom app protocols are disabled.',
-    ));
-  });
+  const blocked = options.onBlocked || reportBlockedLink;
   const route = (event, url) => {
     const action = classifyURL(url);
     if (action === 'internal') return;

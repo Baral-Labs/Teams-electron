@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { mkdtemp, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, dialog } = require('electron');
 const { configureWebContents, configureSession, WEB_PREFERENCES } = require('../src/main.cjs');
 const { TEAMS_URL } = require('../src/policy.cjs');
 
@@ -19,8 +19,12 @@ async function run() {
     openExternal: (url) => opened.push(url),
     onBlocked: (url) => blocked.push(url),
   };
+  let useDefaultBlocking = false;
   app.on('browser-window-created', (_event, child) => {
-    configureWebContents(child.webContents, options);
+    configureWebContents(child.webContents, {
+      ...options,
+      onBlocked: useDefaultBlocking ? undefined : options.onBlocked,
+    });
   });
   window = new BrowserWindow({
     show: false,
@@ -86,7 +90,43 @@ async function run() {
   );
   await waitFor(() => opened.length === 4);
   assert.equal(opened[3], 'https://example.com/from-auth-popup');
-  console.log('Electron smoke test passed: renderer isolation, external links, redirects, auth popup routing, blocked protocol.');
+
+  useDefaultBlocking = true;
+  const probeWindow = new BrowserWindow({
+    show: false,
+    webPreferences: { ...WEB_PREFERENCES, session: testSession },
+  });
+  await probeWindow.loadURL(TEAMS_URL);
+  const warnings = [];
+  const alerts = [];
+  const originalWarn = console.warn;
+  const originalShowErrorBox = dialog.showErrorBox;
+  console.warn = (message) => warnings.push(message);
+  dialog.showErrorBox = (title) => alerts.push(title);
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await probeWindow.webContents.executeJavaScript(
+        'window.open("msteams://meeting?token=do-not-log")',
+      );
+    }
+    await probeWindow.webContents.executeJavaScript(
+      'location.href = "msteams://meeting?token=do-not-log"',
+    );
+    await probeWindow.webContents.executeJavaScript('window.open("unsupported-app://test")');
+    await waitFor(() => warnings.length >= 2 || alerts.length > 0);
+    assert.deepEqual(alerts, [], 'Blocked protocol probes must not show modal alerts');
+    assert.deepEqual(warnings, [
+      'Blocked navigation (msteams:): unsupported links are not opened.',
+      'Blocked navigation (unsupported-app:): unsupported links are not opened.',
+    ]);
+    assert.equal(opened.length, 4, 'Blocked links must not reach the external browser');
+    assert.equal(probeWindow.webContents.getURL(), TEAMS_URL);
+    assert.equal(BrowserWindow.getAllWindows().length, 3, 'Blocked popups must not create windows');
+  } finally {
+    console.warn = originalWarn;
+    dialog.showErrorBox = originalShowErrorBox;
+  }
+  console.log('Electron smoke test passed: navigation, auth popups, isolation, and repeated protocol blocking without modal alerts.');
 }
 
 const timeout = setTimeout(() => {
