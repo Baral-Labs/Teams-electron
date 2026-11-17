@@ -254,7 +254,8 @@ function start() {
         { type: 'separator' }, { role: 'togglefullscreen' },
       ] },
       { label: 'Teams', submenu: [
-        { label: 'New Teams Window', accelerator: 'CmdOrCtrl+Shift+N', click: openTeamsWindow },
+        { label: 'New Teams Window', accelerator: 'CmdOrCtrl+N', click: openTeamsWindow },
+        { role: 'close' },
         { label: 'Go to Teams Home', click: () => {
           const window = BrowserWindow.getFocusedWindow() || mainWindow;
           loadTeams(window);
@@ -293,6 +294,6 @@ function start() {
 }
 
 module.exports = {
-  configureWebContents, configureSession, createTeamsWindow, sendTestNotification, WEB_PREFERENCES,
+  configureWebContents, configureSession, createTeamsWindow, sendTestNotification, start, WEB_PREFERENCES,
 };
 if (require.main === module) start();

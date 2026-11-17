@@ -16,10 +16,12 @@ npm start
 Sign in to Teams in the app window. Cookies and local storage persist across restarts
 in `~/Library/Application Support/Teams Wrapper`, separately from your browser.
 This original storage location is retained after renaming the app to preserve sign-in.
-Closing the main window keeps Teams running; click the Dock icon to reopen it.
+Use **Cmd+W** to close the focused window. Closing the main window hides it and
+keeps Teams running; click the Dock icon to reopen it. Closing another window
+ends its session, including any call running in it.
 Use **Teams > Quit Teams** or **Cmd+Q** to exit.
 
-Use **Teams** (the menu next to View) **> New Teams Window** or **Cmd+Shift+N**
+Use **Teams** (the menu next to View) **> New Teams Window** or **Cmd+N**
 to open another window with the same sign-in. Keep a call in one window and
 open chat in the other; use the **Window** menu to switch between numbered
 windows. Open the second window before navigating away from the call. Teams
