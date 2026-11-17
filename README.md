@@ -51,6 +51,8 @@ this wrapper is unofficial and is not affiliated with or endorsed by Microsoft.
 - Microsoft sign-in pages and sign-in popups stay inside the app so cookies and
   authentication callbacks work. Blank authentication popups are permitted only
   from Teams or Microsoft sign-in pages. Popup windows have the same navigation rules.
+  At most one Teams or sign-in popup can be open at a time; close it before starting
+  another sign-in. Repeated popup requests are suppressed to prevent window storms.
 - File, JavaScript, data, and custom app-protocol links are blocked. The app does not
   register `msteams:` or try to launch the official Teams client. Blocked requests
   produce a console warning once per protocol per app run, not a modal alert;

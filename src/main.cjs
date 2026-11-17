@@ -19,6 +19,7 @@ const WEB_PREFERENCES = {
   partition: PARTITION,
 };
 const reportedBlockedProtocols = new Set();
+let activePopup = null;
 
 function reportError(title, error) {
   console.error(title, error);
@@ -55,12 +56,33 @@ function configureWebContents(contents, options = {}) {
   contents.on('will-navigate', route);
   contents.on('will-redirect', route);
   contents.on('will-attach-webview', (event) => event.preventDefault());
+  contents.on('did-create-window', (window) => {
+    if (!activePopup || activePopup.opener !== contents) return;
+    const reservation = activePopup;
+    clearTimeout(reservation.timer);
+    window.once('closed', () => {
+      if (activePopup === reservation) activePopup = null;
+    });
+  });
   contents.setWindowOpenHandler(({ url }) => {
     const action = classifyURL(url);
     // OAuth libraries may open a blank window before assigning its sign-in URL.
     const authPlaceholder = url === 'about:blank' &&
       classifyURL(contents.getURL()) === 'internal';
     if (action === 'internal' || authPlaceholder) {
+      if (activePopup) {
+        if (!activePopup.reported) {
+          activePopup.reported = true;
+          console.warn('Additional Teams or sign-in popup blocked while a popup is open.');
+        }
+        return { action: 'deny' };
+      }
+      const reservation = { opener: contents, reported: false };
+      activePopup = reservation;
+      // A refused or failed creation does not emit did-create-window.
+      reservation.timer = setTimeout(() => {
+        if (activePopup === reservation) activePopup = null;
+      }, 10000);
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {

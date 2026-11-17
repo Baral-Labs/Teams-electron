@@ -91,6 +91,34 @@ async function run() {
   await waitFor(() => opened.length === 4);
   assert.equal(opened[3], 'https://example.com/from-auth-popup');
 
+  const originalWarnForPopups = console.warn;
+  const popupWarnings = [];
+  console.warn = (message) => popupWarnings.push(message);
+  try {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      await window.webContents.executeJavaScript(
+        'window.open("https://login.microsoftonline.com/signin", "_blank"); void 0',
+      );
+    }
+    await popup.webContents.executeJavaScript(
+      'window.open("about:blank", "_blank"); void 0',
+    );
+    assert.equal(BrowserWindow.getAllWindows().length, 2, 'Only one auth popup may be open');
+    assert.deepEqual(popupWarnings, [
+      'Additional Teams or sign-in popup blocked while a popup is open.',
+    ]);
+  } finally {
+    console.warn = originalWarnForPopups;
+  }
+  popup.close();
+  await waitFor(() => BrowserWindow.getAllWindows().length === 1);
+  await window.webContents.executeJavaScript(
+    'window.open("https://login.microsoftonline.com/signin", "_blank"); void 0',
+  );
+  await waitFor(() => BrowserWindow.getAllWindows().length === 2);
+  BrowserWindow.getAllWindows().find((item) => item !== window).close();
+  await waitFor(() => BrowserWindow.getAllWindows().length === 1);
+
   useDefaultBlocking = true;
   const probeWindow = new BrowserWindow({
     show: false,
@@ -121,12 +149,12 @@ async function run() {
     ]);
     assert.equal(opened.length, 4, 'Blocked links must not reach the external browser');
     assert.equal(probeWindow.webContents.getURL(), TEAMS_URL);
-    assert.equal(BrowserWindow.getAllWindows().length, 3, 'Blocked popups must not create windows');
+    assert.equal(BrowserWindow.getAllWindows().length, 2, 'Blocked popups must not create windows');
   } finally {
     console.warn = originalWarn;
     dialog.showErrorBox = originalShowErrorBox;
   }
-  console.log('Electron smoke test passed: navigation, auth popups, isolation, and repeated protocol blocking without modal alerts.');
+  console.log('Electron smoke test passed: navigation, popup storm protection, isolation, and protocol blocking.');
 }
 
 const timeout = setTimeout(() => {
