@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>Teams Preferences</title>
+  <link rel="stylesheet" href="desktop.css">
+  <script src="desktop.js" defer></script>
+</head>
+<body>
+  <header><span class="eyebrow">TEAMS FOR MAC</span><h1 id="heading">Preferences</h1><p id="subtitle"></p></header>
+  <p id="error" role="alert" hidden></p>
+  <main id="preferences" hidden>
+    <section>
+      <h2>Startup &amp; notifications</h2>
+      <label class="setting"><span>Launch at login<small id="login-status"></small></span><input id="login" type="checkbox"></label>
+      <label class="setting"><span>Teams notifications<small>Allow Teams web to send notifications. macOS controls delivery.</small></span><input id="notifications" type="checkbox"></label>
+      <div class="actions"><button data-system="login">Login Items...</button><button data-system="notifications">Notification Settings...</button><button id="test-notification">Send Test Notification</button></div>
+    </section>
+    <section>
+      <h2>Window safety</h2>
+      <label class="setting"><span>Confirm closing additional Teams windows<small>Closing a window can end its call. The main window hides instead.</small></span><input id="confirm-close" type="checkbox"></label>
+      <p>Press Command+Q twice within three seconds to quit the entire app.</p>
+      <p>Window size, position, zoom, and Always on Top are remembered. Use the Window menu to pin the focused Teams window.</p>
+    </section>
+    <section>
+      <h2>Privacy permissions</h2>
+      <div class="permission"><span>Camera</span><span id="camera-status"></span><button data-system="camera">Settings...</button></div>
+      <div class="permission"><span>Microphone</span><span id="microphone-status"></span><button data-system="microphone">Settings...</button></div>
+      <div class="permission"><span>Screen recording</span><span id="screen-status"></span><button data-system="screen">Settings...</button></div>
+      <button id="request-media">Request Camera &amp; Microphone Access</button>
+      <p>No permission is reset here. Changes made in macOS may require restarting Teams.</p>
+    </section>
+    <footer id="version"></footer>
+  </main>
+  <main id="diagnostics" hidden>
+    <section>
+      <h2>Local process monitor</h2>
+      <p>Monitoring is off until you start it. Samples stay in this window; nothing is saved or uploaded. Monitoring pauses when this window is hidden.</p>
+      <button id="monitor">Start Monitoring</button>
+      <p id="monitor-status" role="status">Not monitoring</p>
+    </section>
+    <section>
+      <div class="table-wrap"><table><thead><tr><th>Process</th><th>PID</th><th>CPU</th><th>Resident memory</th></tr></thead><tbody id="metrics"></tbody></table></div>
+      <p id="totals"></p>
+      <p>Resident memory includes shared pages. Its sum is not the same as Activity Monitor's memory footprint.</p>
+    </section>
+  </main>
+</body>
+</html>

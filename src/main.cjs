@@ -1,13 +1,16 @@
 const {
-  app, BrowserWindow, dialog, Menu, Notification, session, shell, systemPreferences,
+  app, BrowserWindow, dialog, Menu, Notification, screen, session, shell, systemPreferences,
 } = require('electron');
 const { mkdirSync } = require('node:fs');
 const { join } = require('node:path');
 const {
   TEAMS_URL, classifyURL, isTeamsURL, browserUserAgent,
 } = require('./policy.cjs');
-const { loadSettings, saveSettings } = require('./settings.cjs');
+const { loadSettings, saveSettings, resetDamagedSettings } = require('./settings.cjs');
 const { configureMeetingWindows } = require('./meeting-windows.cjs');
+const { configurePopups } = require('./popups.cjs');
+const { fitBounds } = require('./window-state.cjs');
+const { configureDesktop } = require('./desktop.cjs');
 
 const PARTITION = 'persist:teams';
 const WEB_PREFERENCES = {
@@ -22,9 +25,10 @@ const WEB_PREFERENCES = {
   preload: join(__dirname, 'meeting-preload.cjs'),
 };
 const reportedBlockedProtocols = new Set();
-let activePopup = null;
 let nextWindowNumber = 1;
 let testNotification = null;
+let mediaPermissionQueue = Promise.resolve();
+const pendingMediaPermissions = new Map();
 
 function reportError(title, error) {
   console.error(title, error);
@@ -73,56 +77,24 @@ function configureWebContents(contents, options = {}) {
     if (options.allowUnload && options.allowUnload()) event.preventDefault();
   });
   contents.on('will-attach-webview', (event) => event.preventDefault());
-  contents.on('did-create-window', (window) => {
-    if (!activePopup || activePopup.opener !== contents) return;
-    const reservation = activePopup;
-    clearTimeout(reservation.timer);
-    window.once('closed', () => {
-      if (activePopup === reservation) activePopup = null;
-    });
-  });
-  contents.setWindowOpenHandler(({ url }) => {
-    const action = classifyURL(url);
-    // OAuth libraries may open a blank window before assigning its sign-in URL.
-    const authPlaceholder = url === 'about:blank' &&
-      classifyURL(contents.getURL()) === 'internal';
-    if (action === 'internal' || authPlaceholder) {
-      if (activePopup) {
-        if (!activePopup.reported) {
-          activePopup.reported = true;
-          console.warn('Additional Teams or sign-in popup blocked while a popup is open.');
-        }
-        return { action: 'deny' };
-      }
-      const reservation = { opener: contents, reported: false };
-      activePopup = reservation;
-      // A refused or failed creation does not emit did-create-window.
-      reservation.timer = setTimeout(() => {
-        if (activePopup === reservation) activePopup = null;
-      }, 10000);
-      return {
-        action: 'allow',
-        overrideBrowserWindowOptions: {
-          width: 1000,
-          height: 760,
-          autoHideMenuBar: true,
-          webPreferences: { ...WEB_PREFERENCES, session: contents.session },
-        },
-      };
-    }
-    if (action === 'external') launch(url);
-    else blocked(url);
-    return { action: 'deny' };
+  configurePopups(contents, {
+    webPreferences: WEB_PREFERENCES, launch, blocked, onCreated: options.onPopupCreated,
   });
 }
 
 async function requestMediaPermissions(types) {
-  let allGranted = true;
-  for (const type of types) {
-    const granted = await systemPreferences.askForMediaAccess(type);
-    if (!granted) allGranted = false;
-  }
-  return allGranted;
+  const requests = types.map(type => {
+    let request = pendingMediaPermissions.get(type);
+    if (!request) {
+      request = mediaPermissionQueue.then(() => systemPreferences.askForMediaAccess(type));
+      const clear = () => { pendingMediaPermissions.delete(type); };
+      // Only the scheduling tail recovers; the caller still receives any rejection.
+      mediaPermissionQueue = request.then(clear, clear);
+      pendingMediaPermissions.set(type, request);
+    }
+    return request;
+  });
+  return (await Promise.all(requests)).every(Boolean);
 }
 
 function sendTestNotification(focusMain) {
@@ -198,21 +170,27 @@ function configureSession(teamsSession, notificationsEnabled = () => true) {
   });
 }
 
-function createTeamsWindow(show = true) {
+function createTeamsWindow(show = true, state) {
   const number = nextWindowNumber++;
+  const primary = screen.getPrimaryDisplay();
+  const bounds = fitBounds(state?.bounds, [
+    primary.workArea,
+    ...screen.getAllDisplays().filter(display => display.id !== primary.id).map(display => display.workArea),
+  ]);
   const window = new BrowserWindow({
     title: `Teams - Window ${number}`,
     show,
-    width: 1360,
-    height: 900,
-    minWidth: 800,
-    minHeight: 600,
+    ...bounds,
+    minWidth: Math.min(800, bounds.width),
+    minHeight: Math.min(600, bounds.height),
+    alwaysOnTop: state?.alwaysOnTop || false,
     backgroundColor: '#1f1f1f',
     webPreferences: { ...WEB_PREFERENCES },
   });
   window.on('page-title-updated', (event) => {
     event.preventDefault();
   });
+  if (state?.maximized) window.once('ready-to-show', () => window.maximize());
   window.webContents.on('render-process-gone', (_event, details) => {
     reportError('Teams stopped responding', new Error(
       `The Teams renderer exited (${details.reason}). Reload this window to try again.`,
@@ -239,6 +217,102 @@ function start() {
   let quitDeadline = 0;
   let quitTimer = null;
   let quitWarning = null;
+  let quitNotice = null;
+  let settings;
+  let desktop = null;
+  const teamsWindows = new Set();
+  let pendingWindows = {};
+  let layoutTimer = null;
+  let layoutErrorReported = false;
+  const syncSettingsMenu = () => {
+    const menu = Menu.getApplicationMenu();
+    const notifications = menu?.getMenuItemById('notifications');
+    const confirmClose = menu?.getMenuItemById('confirm-close');
+    const login = menu?.getMenuItemById('launch-at-login');
+    if (notifications) notifications.checked = settings.notificationsEnabled;
+    if (confirmClose) confirmClose.checked = settings.confirmClose;
+    if (login) {
+      const state = app.getLoginItemSettings();
+      login.checked = state.openAtLogin || state.status === 'requires-approval';
+    }
+    desktop?.refresh();
+  };
+  const persistSettings = (patch) => {
+    const updated = { ...settings, windows: { ...settings.windows, ...pendingWindows }, ...patch };
+    saveSettings(app.getPath('userData'), updated);
+    settings = updated;
+    pendingWindows = {};
+    clearTimeout(layoutTimer);
+    layoutErrorReported = false;
+    syncSettingsMenu();
+  };
+  const flushLayout = () => {
+    if (!Object.keys(pendingWindows).length) return;
+    try { persistSettings({}); }
+    catch (error) {
+      if (!layoutErrorReported) reportError('Could not remember window layout', error);
+      else console.error('Could not remember window layout', error);
+      layoutErrorReported = true;
+    }
+  };
+  const trackTeamsWindow = (window, key, primary = false) => {
+    teamsWindows.add(window);
+    let zoom = settings.windows[key]?.zoom || 1;
+    window.webContents.setZoomMode('isolated');
+    window.webContents.setZoomFactor(zoom);
+    const remember = () => {
+      if (!key || Number(key) > 99 || window.isDestroyed()) return;
+      pendingWindows[key] = {
+        bounds: window.getNormalBounds(), zoom,
+        maximized: window.isMaximized(), alwaysOnTop: window.isAlwaysOnTop(),
+      };
+      clearTimeout(layoutTimer);
+      layoutTimer = setTimeout(flushLayout, 400);
+    };
+    window.webContents.on('did-finish-load', () => {
+      window.webContents.setZoomMode('isolated');
+      window.webContents.setZoomFactor(zoom);
+    });
+    for (const event of ['move', 'resize', 'maximize', 'unmaximize', 'always-on-top-changed']) {
+      window.on(event, remember);
+    }
+    const rememberZoom = () => {
+      if (window.isDestroyed()) return;
+      zoom = Math.max(0.5, Math.min(3, window.webContents.getZoomFactor()));
+      remember();
+    };
+    window.webContents.on('zoom-changed', () => setImmediate(rememberZoom));
+    window.on('close', (event) => {
+      remember();
+      flushLayout();
+      if (quitting) return;
+      if (primary) {
+        event.preventDefault();
+        window.hide();
+      } else if (settings.confirmClose && (key || isTeamsURL(window.webContents.getURL())) &&
+          dialog.showMessageBoxSync(window, {
+        type: 'question', title: 'Close Teams Window?',
+        message: 'Close this Teams window?',
+        detail: 'Closing can end any call or unsaved work in this window. Call state is not detected.',
+        buttons: ['Cancel', 'Close Window'], defaultId: 0, cancelId: 0, noLink: true,
+      }) !== 1) {
+        event.preventDefault();
+      }
+    });
+    window.once('closed', () => {
+      teamsWindows.delete(window);
+      desktop?.refresh();
+    });
+    window.on('page-title-updated', () => setImmediate(() => desktop?.refresh()));
+    const topItem = Menu.getApplicationMenu()?.getMenuItemById('always-on-top');
+    if (topItem && BrowserWindow.getFocusedWindow() === window) {
+      topItem.enabled = true;
+      topItem.checked = window.isAlwaysOnTop();
+    }
+    desktop?.refresh();
+    return rememberZoom;
+  };
+  const rememberWindow = new WeakMap();
   const clearQuitWarning = () => {
     clearTimeout(quitTimer);
     quitDeadline = 0;
@@ -247,6 +321,8 @@ function start() {
       quitWarning.window.setTitle(quitWarning.previousTitle);
     }
     quitWarning = null;
+    if (quitNotice && !quitNotice.isDestroyed()) quitNotice.destroy();
+    quitNotice = null;
   };
   const focusMain = () => {
     if (!mainWindow) return;
@@ -263,6 +339,8 @@ function start() {
     if (Date.now() <= quitDeadline) {
       clearQuitWarning();
       quitting = true;
+      for (const window of teamsWindows) rememberWindow.get(window)?.();
+      flushLayout();
       return;
     }
     event.preventDefault();
@@ -277,13 +355,44 @@ function start() {
     warningWindow.show();
     warningWindow.focus();
     shell.beep();
+    const { x, y, width, height } = warningWindow.getBounds();
+    const notice = new BrowserWindow({
+      title: 'Confirm Quit', width: 420, height: 88,
+      x: Math.round(x + (width - 420) / 2), y: Math.round(y + height - 130),
+      frame: false, show: false, focusable: false, resizable: false,
+      skipTaskbar: true, alwaysOnTop: true,
+      webPreferences: { nodeIntegration: false, sandbox: true, contextIsolation: true },
+    });
+    quitNotice = notice;
+    notice.loadFile(join(__dirname, 'ui', 'quit-notice.html')).then(() => {
+      if (!notice.isDestroyed()) notice.showInactive();
+    }).catch(error => {
+      if (!notice.isDestroyed()) reportError('Could not display quit reminder', error);
+    });
     quitTimer = setTimeout(clearQuitWarning, 3000);
   });
   app.on('browser-window-created', (_event, window) => {
-    configureWebContents(window.webContents, { allowUnload: () => quitting });
+    configureWebContents(window.webContents, {
+      allowUnload: () => quitting,
+      onPopupCreated: popup => rememberWindow.set(popup, trackTeamsWindow(popup)),
+    });
   });
   app.whenReady().then(() => {
-    let settings = loadSettings(app.getPath('userData'));
+    try {
+      settings = loadSettings(app.getPath('userData'));
+    } catch (error) {
+      if (error.code !== 'INVALID_SETTINGS') throw error;
+      const choice = dialog.showMessageBoxSync({
+        type: 'warning', title: 'Repair Teams Preferences',
+        message: 'Teams preferences could not be read.',
+        detail: 'Reset preferences to continue? The damaged file will be preserved. Your sign-in and Teams data will not be changed.',
+        buttons: ['Reset Preferences', 'Quit'], defaultId: 1, cancelId: 1,
+      });
+      if (choice !== 0) { app.exit(0); return; }
+      const recovered = resetDamagedSettings(app.getPath('userData'));
+      settings = recovered.settings;
+      console.warn('Damaged Teams preferences preserved:', recovered.backup);
+    }
     configureSession(session.fromPartition(PARTITION), () => settings.notificationsEnabled);
     const loadTeams = (window) => {
       window.loadURL(TEAMS_URL).catch((error) => {
@@ -291,7 +400,9 @@ function start() {
       });
     };
     const openTeamsWindow = () => {
-      const window = createTeamsWindow();
+      const key = String(nextWindowNumber);
+      const window = createTeamsWindow(true, settings.windows[key]);
+      rememberWindow.set(window, trackTeamsWindow(window, key, mainWindow === null));
       loadTeams(window);
       return window;
     };
@@ -301,14 +412,37 @@ function start() {
       onChange: () => {
         const item = Menu.getApplicationMenu()?.getMenuItemById('return-to-meeting');
         if (item) item.enabled = meetingWindows.hasMeeting();
+        desktop?.refresh();
       },
     });
+    desktop = configureDesktop({
+      getSettings: () => settings,
+      updateSettings: persistSettings,
+      focusMain, openWindow: openTeamsWindow, meetingWindows, teamsWindows,
+      requestMedia: requestMediaPermissions,
+      onLoginChange: syncSettingsMenu,
+      testNotification: () => sendTestNotification(focusMain), reportError,
+    });
+    const changeZoom = (factor) => {
+      const window = BrowserWindow.getFocusedWindow();
+      if (!window || !teamsWindows.has(window)) return;
+      window.webContents.setZoomFactor(Math.max(0.5, Math.min(3, factor(window.webContents.getZoomFactor()))));
+      rememberWindow.get(window)?.();
+    };
     Menu.setApplicationMenu(Menu.buildFromTemplate([
-      { role: 'appMenu' },
+      { label: 'Teams', submenu: [
+        { role: 'about' }, { type: 'separator' },
+        { label: 'Preferences...', accelerator: 'CmdOrCtrl+,', click: () => desktop.openPanel('preferences') },
+        { type: 'separator' }, { role: 'services' },
+        { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
+        { type: 'separator' }, { role: 'quit' },
+      ] },
       { role: 'editMenu' },
       { label: 'View', submenu: [
         { role: 'reload' }, { role: 'forceReload' },
-        { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
+        { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: () => changeZoom(() => 1) },
+        { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', click: () => changeZoom(zoom => zoom * 1.2) },
+        { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => changeZoom(zoom => zoom / 1.2) },
         { type: 'separator' }, { role: 'togglefullscreen' },
       ] },
       { label: 'Teams', submenu: [
@@ -322,8 +456,8 @@ function start() {
         },
         { role: 'close' },
         { label: 'Go to Teams Home', click: () => {
-          const window = BrowserWindow.getFocusedWindow() || mainWindow;
-          loadTeams(window);
+          const focused = BrowserWindow.getFocusedWindow();
+          loadTeams(teamsWindows.has(focused) ? focused : mainWindow);
         } },
         { label: 'Show Teams', accelerator: 'CmdOrCtrl+Shift+T', click: focusMain },
         { type: 'separator' },
@@ -343,49 +477,67 @@ function start() {
         } },
       ] },
       { label: 'Settings', submenu: [
+        { label: 'Preferences...', click: () => desktop.openPanel('preferences') },
+        { label: 'Diagnostics...', click: () => desktop.openPanel('diagnostics') },
+        { type: 'separator' },
         {
+          id: 'launch-at-login',
           label: 'Launch at Login',
           type: 'checkbox',
           enabled: process.platform === 'darwin' && app.isPackaged,
-          checked: app.getLoginItemSettings().openAtLogin,
+          checked: desktop.state().login.enabled,
           click: (item) => {
             try {
-              app.setLoginItemSettings({ openAtLogin: item.checked });
-              const actual = app.getLoginItemSettings().openAtLogin;
-              if (actual !== item.checked) {
-                throw new Error('macOS did not apply the login setting. Check System Settings > General > Login Items.');
-              }
+              item.checked = desktop.update({ launchAtLogin: item.checked }).login.enabled;
             } catch (error) {
-              item.checked = !item.checked;
+              item.checked = desktop.state().login.enabled;
               reportError('Could not update launch at login', error);
             }
           },
         },
         {
+          id: 'notifications',
           label: 'Teams Notifications',
           type: 'checkbox',
           checked: settings.notificationsEnabled,
           click: (item) => {
-            const updated = { ...settings, notificationsEnabled: item.checked };
             try {
-              saveSettings(app.getPath('userData'), updated);
-              settings = updated;
+              persistSettings({ notificationsEnabled: item.checked });
             } catch (error) {
               item.checked = settings.notificationsEnabled;
               reportError('Could not update notification setting', error);
             }
           },
         },
+        {
+          id: 'confirm-close', label: 'Confirm Closing Additional Windows',
+          type: 'checkbox', checked: settings.confirmClose,
+          click: item => {
+            try { persistSettings({ confirmClose: item.checked }); }
+            catch (error) {
+              item.checked = settings.confirmClose;
+              reportError('Could not update close confirmation', error);
+            }
+          },
+        },
       ] },
-      { role: 'windowMenu' },
+      { role: 'windowMenu', submenu: [
+        { role: 'minimize' }, { role: 'zoom' }, { type: 'separator' },
+        { id: 'always-on-top', label: 'Always on Top', type: 'checkbox',
+          click: item => {
+            const window = BrowserWindow.getFocusedWindow();
+            if (window && teamsWindows.has(window)) window.setAlwaysOnTop(item.checked);
+          } },
+        { type: 'separator' }, { role: 'front' },
+      ] },
     ]));
-    mainWindow = openTeamsWindow();
-    mainWindow.on('close', (event) => {
-      if (!quitting) {
-        event.preventDefault();
-        mainWindow.hide();
-      }
+    app.on('browser-window-focus', (_event, window) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById('always-on-top');
+      if (!item) return;
+      item.enabled = teamsWindows.has(window);
+      item.checked = teamsWindows.has(window) && window.isAlwaysOnTop();
     });
+    mainWindow = openTeamsWindow();
     app.on('activate', focusMain);
   }).catch((error) => {
     reportError('Could not start Teams', error);
@@ -394,6 +546,7 @@ function start() {
 }
 
 module.exports = {
-  configureWebContents, configureSession, createTeamsWindow, sendTestNotification, start, WEB_PREFERENCES,
+  configureWebContents, configureSession, createTeamsWindow, sendTestNotification,
+  requestMediaPermissions, start, WEB_PREFERENCES,
 };
 if (require.main === module) start();

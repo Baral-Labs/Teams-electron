@@ -1,0 +1,165 @@
+const { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, systemPreferences, Tray } = require('electron');
+const { join } = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
+  meetingWindows, teamsWindows, requestMedia, testNotification, reportError, onLoginChange }) {
+  const panels = new Map();
+  const panelPath = join(__dirname, 'ui', 'desktop.html');
+  const panelURL = pathToFileURL(panelPath).href;
+  const systemSettings = {
+    camera: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Camera',
+    microphone: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+    screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+    notifications: 'x-apple.systempreferences:com.apple.Notifications-Settings.extension',
+    login: 'x-apple.systempreferences:com.apple.LoginItems-Settings.extension',
+  };
+
+  function state() {
+    const login = app.getLoginItemSettings();
+    return {
+      notificationsEnabled: getSettings().notificationsEnabled,
+      confirmClose: getSettings().confirmClose,
+      login: {
+        available: app.isPackaged && process.platform === 'darwin',
+        enabled: login.openAtLogin || login.status === 'requires-approval',
+        status: login.status || (login.openAtLogin ? 'enabled' : 'not-registered'),
+      },
+      camera: systemPreferences.getMediaAccessStatus('camera'),
+      microphone: systemPreferences.getMediaAccessStatus('microphone'),
+      screen: systemPreferences.getMediaAccessStatus('screen'),
+      version: app.getVersion(),
+    };
+  }
+
+  function update(patch) {
+    if (!patch || Array.isArray(patch) || typeof patch !== 'object' ||
+        Object.entries(patch).some(([key, value]) =>
+          !['notificationsEnabled', 'confirmClose', 'launchAtLogin'].includes(key) ||
+          typeof value !== 'boolean')) {
+      throw new Error('Invalid preferences update.');
+    }
+    if (patch.launchAtLogin !== undefined) {
+      if (!app.isPackaged || process.platform !== 'darwin') {
+        throw new Error('Launch at login is available only in the installed Mac app.');
+      }
+      app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin });
+      const login = app.getLoginItemSettings();
+      if (login.openAtLogin !== patch.launchAtLogin &&
+          !(patch.launchAtLogin && login.status === 'requires-approval')) {
+        throw new Error('macOS did not apply the login setting. Check System Settings > General > Login Items.');
+      }
+      onLoginChange();
+    }
+    const { launchAtLogin: _login, ...preferences } = patch;
+    if (Object.keys(preferences).length) updateSettings(preferences);
+    return state();
+  }
+
+  function trusted(event, requiredKind) {
+    const entry = [...panels].find(([, window]) =>
+      !window.isDestroyed() && window.webContents === event.sender);
+    return entry && (!requiredKind || entry[0] === requiredKind) &&
+      event.senderFrame && !event.sender.isDestroyed() &&
+      event.senderFrame === event.sender.mainFrame &&
+      event.senderFrame.url.split('?')[0] === panelURL;
+  }
+
+  function handle(channel, action, requiredKind) {
+    ipcMain.handle(channel, async (event, ...args) => {
+      if (!trusted(event, requiredKind)) throw new Error('Desktop settings request rejected.');
+      return action(...args);
+    });
+  }
+
+  handle('desktop:state', state);
+  handle('desktop:update', update, 'preferences');
+  handle('desktop:system-settings', async kind => {
+    if (!Object.hasOwn(systemSettings, kind)) throw new Error('Unknown macOS settings panel.');
+    await shell.openExternal(systemSettings[kind]);
+  });
+  handle('desktop:request-media', async () => {
+    await requestMedia(['camera', 'microphone']);
+    return state();
+  }, 'preferences');
+  handle('desktop:test-notification', testNotification, 'preferences');
+  handle('desktop:diagnostics', () => {
+    const titles = new Map();
+    for (const window of BrowserWindow.getAllWindows()) {
+      const pid = window.webContents.getOSProcessId();
+      const names = titles.get(pid) || [];
+      names.push(window.getTitle());
+      titles.set(pid, names);
+    }
+    return app.getAppMetrics().map(metric => ({
+      pid: metric.pid, type: metric.type,
+      windows: titles.get(metric.pid) || [],
+      cpu: metric.cpu.percentCPUUsage,
+      memoryMiB: metric.memory.workingSetSize / 1024,
+    }));
+  }, 'diagnostics');
+
+  function openPanel(kind) {
+    let window = panels.get(kind);
+    if (!window || window.isDestroyed()) {
+      window = new BrowserWindow({
+        title: kind === 'preferences' ? 'Teams Preferences' : 'Teams Diagnostics',
+        width: 680, height: 720, minWidth: 560, minHeight: 520, show: false,
+        webPreferences: {
+          nodeIntegration: false, contextIsolation: true, sandbox: true,
+          preload: join(__dirname, 'ui-preload.cjs'),
+        },
+      });
+      panels.set(kind, window);
+      window.once('closed', () => panels.delete(kind));
+      window.once('ready-to-show', () => { if (!window.isDestroyed()) window.show(); });
+      window.loadFile(panelPath, { query: { view: kind } }).catch(error => {
+        reportError('Could not open Teams settings', error);
+        if (!window.isDestroyed()) window.destroy();
+      });
+    } else {
+      if (window.isMinimized()) window.restore();
+      window.show();
+      window.focus();
+    }
+    return window;
+  }
+
+  const image = nativeImage.createFromPath(app.isPackaged ?
+    join(process.resourcesPath, 'teams-tray.png') : join(__dirname, '..', 'build', 'teams.png'));
+  if (image.isEmpty()) throw new Error('Could not load the Teams menu-bar icon.');
+  const tray = new Tray(image.resize({ width: 18, height: 18 }));
+  tray.setToolTip('Teams');
+  tray.on('double-click', focusMain);
+
+  function refresh() {
+    if (tray.isDestroyed()) return;
+    const shortcuts = () => [
+      { label: 'Show Teams', click: focusMain },
+      { label: 'New Teams Window', click: openWindow },
+      { label: 'Return to Meeting Window', enabled: meetingWindows.hasMeeting(),
+        click: meetingWindows.focusMeeting },
+      { type: 'separator' },
+      ...[...teamsWindows].filter(window => !window.isDestroyed()).map(window => ({
+        label: window.getTitle(),
+        click: () => {
+          if (window.isMinimized()) window.restore();
+          window.show();
+          window.focus();
+        },
+      })),
+      { type: 'separator' },
+      { label: 'Preferences...', click: () => openPanel('preferences') },
+      { label: 'Diagnostics...', click: () => openPanel('diagnostics') },
+    ];
+    tray.setContextMenu(Menu.buildFromTemplate([
+      ...shortcuts(), { type: 'separator' }, { role: 'quit' },
+    ]));
+    app.dock?.setMenu(Menu.buildFromTemplate(shortcuts()));
+  }
+  app.once('will-quit', () => tray.destroy());
+  refresh();
+  return { openPanel, refresh, update, state };
+}
+
+module.exports = { configureDesktop };

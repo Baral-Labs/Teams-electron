@@ -5,7 +5,8 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { app, BrowserWindow, dialog, Notification, session, systemPreferences } = require('electron');
 const {
-  configureWebContents, configureSession, createTeamsWindow, sendTestNotification, WEB_PREFERENCES,
+  configureWebContents, configureSession, createTeamsWindow, sendTestNotification,
+  requestMediaPermissions, WEB_PREFERENCES,
 } = require('../src/main.cjs');
 const { TEAMS_URL } = require('../src/policy.cjs');
 
@@ -135,8 +136,23 @@ async function run() {
     );
     assert.equal(BrowserWindow.getAllWindows().length, 2, 'Only one auth popup may be open');
     assert.deepEqual(popupWarnings, [
-      'Additional Teams or sign-in popup blocked while a popup is open.',
+      'Additional sign-in popup blocked by the popup limit.',
     ]);
+    await window.webContents.executeJavaScript(
+      'window.open("https://teams.cloud.microsoft/meeting", "_blank", "width=480,height=360"); void 0',
+    );
+    await waitFor(() => BrowserWindow.getAllWindows().length === 3);
+    const meetingPopup = BrowserWindow.getAllWindows().find(item => item !== window && item !== popup);
+    assert.deepEqual(meetingPopup.getSize(), [480, 360], 'Teams popup dimensions must not be overwritten');
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await window.webContents.executeJavaScript(
+        'window.open("https://teams.cloud.microsoft/meeting", "_blank"); void 0',
+      );
+    }
+    assert.equal(BrowserWindow.getAllWindows().length, 3,
+      'A meeting popup can coexist with sign-in without allowing a Teams popup storm');
+    meetingPopup.close();
+    await waitFor(() => BrowserWindow.getAllWindows().length === 2);
   } finally {
     console.warn = originalWarnForPopups;
   }
@@ -229,6 +245,30 @@ async function run() {
         error => error.name)`);
     assert.equal(denied, 'NotAllowedError');
     assert.deepEqual(mediaRequests, ['microphone', 'camera', 'camera'], 'Untrusted pages must not request macOS access');
+  } finally {
+    systemPreferences.askForMediaAccess = originalAskForMediaAccess;
+  }
+
+  let concurrentPrompts = 0;
+  const simultaneousTypes = [];
+  systemPreferences.askForMediaAccess = async type => {
+    assert.equal(concurrentPrompts++, 0, 'Requests from different windows must share one prompt queue');
+    simultaneousTypes.push(type);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    concurrentPrompts--;
+    return true;
+  };
+  try {
+    assert.deepEqual(await Promise.all([
+      requestMediaPermissions(['camera', 'microphone']),
+      requestMediaPermissions(['microphone', 'camera']),
+    ]), [true, true]);
+    assert.deepEqual(simultaneousTypes, ['camera', 'microphone'],
+      'Concurrent requests for the same device must share the native request');
+    systemPreferences.askForMediaAccess = async () => { throw new Error('Permission service failed'); };
+    await assert.rejects(requestMediaPermissions(['camera']), /Permission service failed/);
+    systemPreferences.askForMediaAccess = async () => true;
+    assert.equal(await requestMediaPermissions(['camera']), true, 'A failed prompt must not stall later requests');
   } finally {
     systemPreferences.askForMediaAccess = originalAskForMediaAccess;
   }

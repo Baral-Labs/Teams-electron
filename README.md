@@ -17,10 +17,13 @@ Sign in to Teams in the app window. Cookies and local storage persist across res
 in `~/Library/Application Support/Teams Wrapper`, separately from your browser.
 This original storage location is retained after renaming the app to preserve sign-in.
 Use **Cmd+W** to close the focused window. Closing the main window hides it and
-keeps Teams running; click the Dock icon to reopen it. Closing another window
-ends its session, including any call running in it.
+keeps Teams running; click the Dock icon to reopen it. Closing another Teams window
+asks for confirmation by default, because it can end a call or unsaved work.
+This is a general warning, not call detection; disable it in Preferences if desired.
+Authentication popups can close automatically to finish sign-in without this warning.
 To quit, use **Teams > Quit Teams** or **Cmd+Q** twice within three seconds.
-The first attempt shows a warning in the focused window's title bar.
+The first attempt shows a visible three-second reminder without taking keyboard
+focus, along with a title-bar warning and beep.
 
 Use **Teams** (the menu next to View) **> New Teams Window** or **Cmd+N**
 to open another window with the same sign-in. Keep a call in one window and
@@ -40,6 +43,34 @@ assert that a call is still connected.
 The sidebar-to-companion workflow has been checked in an authenticated meeting.
 For navigation outside the sidebar, open another window before leaving the call
 view. Teams updates may change the controls this integration recognizes.
+
+## Desktop preferences and shortcuts
+
+Open **Teams > Preferences...** with **Cmd+,** for launch at login,
+notification preferences, and the additional-window close warning. Permission
+statuses and buttons link directly to the relevant macOS System Settings panes;
+the app does not reset system permissions.
+
+Numbered Teams windows remember their normal size, position, zoom, maximized
+state, and **Window > Always on Top** setting. Geometry is fitted to connected
+displays when a saved monitor is unavailable. Settings are reused in creation
+order on the next launch; additional windows and calls are not automatically
+reopened. Web-created authentication/meeting popups retain their requested sizes
+but are not saved as numbered window layouts.
+
+The Dock context menu and Teams menu-bar icon provide Show Teams, New Teams
+Window, Return to Meeting Window, open-window shortcuts, Preferences, and
+Diagnostics. Use **View > Zoom In/Out/Actual Size** for independent window zoom.
+
+**Settings > Diagnostics...** opens an opt-in CPU/resident-memory monitor.
+It samples every two seconds only after **Start Monitoring**, pauses while
+hidden, and stops when closed. Samples remain in that window; nothing is
+persisted or uploaded. Summed resident memory includes shared pages and differs
+from Activity Monitor's footprint.
+
+If preferences are damaged, startup offers to reset only wrapper preferences
+or quit. Reset preserves the damaged file as `settings.damaged-*.json` in the
+profile directory and does not erase Teams sign-in or storage.
 
 ## Install as a macOS app
 
@@ -75,9 +106,11 @@ this wrapper is unofficial and is not affiliated with or endorsed by Microsoft.
 - Microsoft sign-in pages and sign-in popups stay inside the app so cookies and
   authentication callbacks work. Blank authentication popups are permitted only
   from Teams or Microsoft sign-in pages. Popup windows have the same navigation rules.
-  At most one web-initiated Teams or sign-in popup can be open at a time; close it
-  before starting another sign-in. Repeated popup requests are suppressed to prevent
-  window storms. The **New Teams Window** command is not subject to this limit.
+  Sign-in is limited to one popup globally, while Teams popups are limited
+  separately per originating window, with four web-created popups total.
+  Teams popups preserve requested dimensions. Repeated requests and nested
+  popup chains cannot bypass the creation limits.
+  The **New Teams Window** command is not subject to these limits.
 - File, JavaScript, data, and custom app-protocol links are blocked. The app does not
   register `msteams:` or try to launch the official Teams client. Blocked requests
   produce a console warning once per protocol per app run, not a modal alert;
@@ -105,6 +138,8 @@ Camera/microphone access is restricted to Teams pages and uses macOS permission
 prompts. To request these permissions before joining a call, use **Teams > Request
 Camera and Microphone Access...**. If access was previously denied, enable it in
 **System Settings > Privacy & Security > Camera/Microphone**.
+Requests across windows share a serialized queue, with concurrent requests for
+the same device sharing one native request.
 Teams can request notifications. Actual calling and notification behavior
 depends on Teams web, your account, and macOS settings; verify these after signing in.
 The wrapper grants web notification requests from Teams origins, but macOS controls
@@ -123,7 +158,9 @@ Screen sharing uses the macOS system picker when available (macOS 15+); if the
 picker is unavailable, the request fails visibly rather than choosing a screen
 automatically. System audio sharing is not guaranteed.
 
-No page has Node.js access or an exposed privileged JavaScript bridge. A sandboxed,
+No page has Node.js access. Remote Teams/authentication pages have no exposed
+privileged JavaScript bridge. The local Preferences/Diagnostics pages use a
+narrow bridge restricted to their exact window and local main-frame URL. A sandboxed,
 isolated preload handles only the companion-window navigation; the main process
 validates its origin and app identifier. Chromium sandboxing,
 context isolation, TLS validation, and web security remain enabled. The user agent
@@ -144,6 +181,7 @@ installed app to receive Chromium security fixes.
 npm test
 npm run test:electron
 npm run test:live
+npm run pack && npm run test:packaged
 ```
 
 The Electron smoke test uses a temporary profile, intercepts external links rather
@@ -151,3 +189,6 @@ than launching a real browser, and never signs into Teams.
 The live test also uses a temporary profile and checks that Microsoft's sign-in
 page stays stable in two windows; it requires network access but does not enter credentials.
 It cannot verify an authenticated account or an organization's sign-in policy.
+The packaged check launches the built app with a disposable profile and a
+temporary loopback-only diagnostic endpoint, checks startup and renderer
+isolation, then closes it and removes the profile. It does not use your sign-in.

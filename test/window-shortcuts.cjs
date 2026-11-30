@@ -1,12 +1,14 @@
 const assert = require('node:assert/strict');
-const { mkdtemp, readFile, rm } = require('node:fs/promises');
+const { mkdtemp, readFile, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { app, BrowserWindow, Menu, session, systemPreferences } = require('electron');
+const { app, BrowserWindow, dialog, Menu, session, shell, systemPreferences } = require('electron');
 const { start } = require('../src/main.cjs');
 const { loadSettings } = require('../src/settings.cjs');
 
 let profile;
+let closeChoice = 1;
+let closePrompts = 0;
 app.on('window-all-closed', () => {});
 app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 
@@ -29,6 +31,15 @@ async function run() {
   app.setPath('userData', profile);
   app.setPath('sessionData', profile);
   await app.whenReady();
+  dialog.showMessageBoxSync = (...args) => {
+    const options = args.at(-1);
+    if (options.title === 'Repair Teams Preferences') return 0;
+    assert.equal(options.title, 'Close Teams Window?');
+    closePrompts++;
+    return closeChoice;
+  };
+  dialog.showErrorBox = (title, message) => { throw new Error(`${title}: ${message}`); };
+  await writeFile(join(profile, 'settings.json'), '{damaged');
   let openAtLogin = false;
   app.getLoginItemSettings = () => ({ openAtLogin });
   app.setLoginItemSettings = (settings) => { openAtLogin = settings.openAtLogin; };
@@ -59,10 +70,7 @@ async function run() {
     item.submenu?.items.some((entry) => entry.label === 'Teams Notifications')).submenu;
   const notifications = settingsMenu.items.find((item) => item.label === 'Teams Notifications');
   const login = settingsMenu.items.find((item) => item.label === 'Launch at Login');
-  login.click(login, main, {});
-  assert.equal(openAtLogin, true);
-  login.click(login, main, {});
-  assert.equal(openAtLogin, false);
+  assert.equal(login.enabled, false, 'Source Electron runs must not register themselves at login');
   assert.equal(notifications.checked, true);
   assert.equal(await main.webContents.executeJavaScript('Notification.requestPermission()'), 'granted');
   notifications.click(notifications, main, {});
@@ -72,6 +80,115 @@ async function run() {
   assert.equal(await main.webContents.executeJavaScript('Notification.requestPermission()'), 'denied');
   notifications.click(notifications, main, {});
   assert.equal(await main.webContents.executeJavaScript('Notification.permission'), 'granted');
+
+  main.focus();
+  await waitFor(() => main.isFocused());
+  const topItem = Menu.getApplicationMenu().getMenuItemById('always-on-top');
+  topItem.click(topItem, main, {});
+  assert.equal(main.isAlwaysOnTop(), true);
+  const zoomIn = Menu.getApplicationMenu().items.find(item => item.label === 'View')
+    .submenu.items.find(item => item.label === 'Zoom In');
+  zoomIn.click(zoomIn, main, {});
+  assert.ok(Math.abs(main.webContents.getZoomFactor() - 1.2) < 0.001);
+  main.setSize(1000, 700);
+  await waitFor(async () => {
+    const state = JSON.parse(await readFile(join(profile, 'settings.json'), 'utf8')).windows['1'];
+    return state?.bounds.width === 1000 && state.alwaysOnTop && Math.abs(state.zoom - 1.2) < 0.001;
+  });
+  assert.deepEqual(loadSettings(profile).windows['1'].bounds, main.getNormalBounds());
+  main.focus();
+  await waitFor(() => main.isFocused());
+  topItem.click(topItem, main, {});
+  assert.equal(main.isAlwaysOnTop(), false);
+
+  const promptsBeforeSignIn = closePrompts;
+  await main.webContents.executeJavaScript('window.open("https://login.microsoftonline.com/common/oauth2/authorize"); void 0');
+  await waitFor(() => BrowserWindow.getAllWindows().length === 2);
+  const signIn = BrowserWindow.getAllWindows().find(window => window !== main);
+  await waitFor(() => !signIn.webContents.isLoading());
+  await signIn.webContents.executeJavaScript('setTimeout(() => window.close(), 50); void 0');
+  await waitFor(() => signIn.isDestroyed());
+  assert.equal(closePrompts, promptsBeforeSignIn, 'Sign-in callbacks must close their own popup without a call warning');
+
+  const preferencesItem = settingsMenu.items.find(item => item.label === 'Preferences...');
+  preferencesItem.click(preferencesItem, main, {});
+  await waitFor(() => BrowserWindow.getAllWindows().length === 2);
+  const preferences = BrowserWindow.getAllWindows().find(window => window !== main);
+  await waitFor(() => !preferences.webContents.isLoading());
+  await waitFor(async () => await preferences.webContents.executeJavaScript(
+    '!!document.getElementById("version").textContent',
+  ));
+  assert.equal(await preferences.webContents.executeJavaScript('typeof require'), 'undefined');
+  assert.equal(await main.webContents.executeJavaScript('typeof window.desktop'), 'undefined');
+  assert.equal(await preferences.webContents.executeJavaScript(
+    'window.desktop.diagnostics().then(() => false, error => /rejected/.test(error.message))',
+  ), true, 'Preferences must not access the diagnostics-only IPC');
+  const systemLinks = [];
+  const originalOpenExternal = shell.openExternal;
+  shell.openExternal = async url => { systemLinks.push(url); };
+  try {
+    await preferences.webContents.executeJavaScript('window.desktop.openSystemSettings("camera")');
+    assert.deepEqual(systemLinks, ['x-apple.systempreferences:com.apple.preference.security?Privacy_Camera']);
+    assert.equal(await preferences.webContents.executeJavaScript(
+      'window.desktop.openSystemSettings("https://example.com").then(() => false, () => true)',
+    ), true, 'The privileged settings bridge must not accept arbitrary URLs');
+    assert.equal(systemLinks.length, 1);
+  } finally { shell.openExternal = originalOpenExternal; }
+
+  const packagedDescriptor = Object.getOwnPropertyDescriptor(app, 'isPackaged');
+  Object.defineProperty(app, 'isPackaged', { configurable: true, value: true });
+  try {
+    await preferences.webContents.executeJavaScript('window.desktop.update({launchAtLogin:true})');
+    assert.equal(openAtLogin, true);
+    assert.equal(login.checked, true);
+    await preferences.webContents.executeJavaScript('window.desktop.update({launchAtLogin:false})');
+    assert.equal(openAtLogin, false);
+    assert.equal(login.checked, false);
+  } finally { Object.defineProperty(app, 'isPackaged', packagedDescriptor); }
+  await preferences.webContents.executeJavaScript(`(() => {
+    const control = document.getElementById('confirm-close');
+    control.checked = false;
+    control.dispatchEvent(new Event('change'));
+  })()`);
+  await waitFor(async () => !JSON.parse(await readFile(join(profile, 'settings.json'), 'utf8')).confirmClose);
+  assert.equal(Menu.getApplicationMenu().getMenuItemById('confirm-close').checked, false);
+  await preferences.webContents.executeJavaScript('window.desktop.update({confirmClose:true})');
+  if (process.env.TEAMS_UI_SCREENSHOT) {
+    await writeFile(process.env.TEAMS_UI_SCREENSHOT, (await preferences.webContents.capturePage()).toPNG());
+  }
+  const promptsBeforePreferencesClose = closePrompts;
+  preferences.close();
+  await waitFor(() => preferences.isDestroyed());
+  assert.equal(closePrompts, promptsBeforePreferencesClose, 'Local utility windows should close without a call warning');
+
+  let metricRequests = 0;
+  const originalGetAppMetrics = app.getAppMetrics;
+  app.getAppMetrics = () => { metricRequests++; return originalGetAppMetrics.call(app); };
+  const diagnosticsItem = settingsMenu.items.find(item => item.label === 'Diagnostics...');
+  diagnosticsItem.click(diagnosticsItem, main, {});
+  await waitFor(() => BrowserWindow.getAllWindows().length === 2);
+  const diagnostics = BrowserWindow.getAllWindows().find(window => window !== main);
+  await waitFor(() => !diagnostics.webContents.isLoading());
+  assert.equal(metricRequests, 0, 'Opening Diagnostics alone must not start monitoring');
+  await diagnostics.webContents.executeJavaScript('document.getElementById("monitor").click()');
+  await waitFor(async () => await diagnostics.webContents.executeJavaScript(
+    'document.querySelectorAll("#metrics tr").length > 0',
+  ));
+  assert.ok(metricRequests > 0);
+  diagnostics.hide();
+  await waitFor(async () => await diagnostics.webContents.executeJavaScript('document.hidden'));
+  const hiddenRequests = metricRequests;
+  await new Promise(resolve => setTimeout(resolve, 2200));
+  assert.equal(metricRequests, hiddenRequests, 'Monitoring must pause while hidden');
+  diagnostics.show();
+  await waitFor(() => metricRequests > hiddenRequests);
+  await diagnostics.webContents.executeJavaScript('document.getElementById("monitor").click()');
+  const stoppedRequests = metricRequests;
+  await new Promise(resolve => setTimeout(resolve, 2200));
+  assert.equal(metricRequests, stoppedRequests, 'Stopping monitoring must stop sampling');
+  diagnostics.close();
+  await waitFor(() => diagnostics.isDestroyed());
+  app.getAppMetrics = originalGetAppMetrics;
 
   const returnToMeeting = Menu.getApplicationMenu().getMenuItemById('return-to-meeting');
   assert.equal(returnToMeeting.enabled, false);
@@ -98,6 +215,8 @@ async function run() {
     await waitFor(async () =>
       await companion.webContents.executeJavaScript('window.selectedApp') === 'chat');
     assert.equal(companion.webContents.session, main.webContents.session);
+    assert.ok(Math.abs(main.webContents.getZoomFactor() - 1.2) < 0.001);
+    assert.equal(companion.webContents.getZoomFactor(), 1, 'Zoom must be isolated per window');
     assert.equal(await main.webContents.executeJavaScript('window.selectedApp'), 'meeting');
     assert.deepEqual(await main.webContents.executeJavaScript(
       'window.testStream.getTracks().map(track => track.readyState)',
@@ -132,6 +251,10 @@ async function run() {
   await waitFor(() => BrowserWindow.getAllWindows().length === 2);
   const secondary = BrowserWindow.getAllWindows().find((item) => item !== main);
   await waitFor(() => !secondary.webContents.isLoading());
+  closeChoice = 0;
+  secondary.close();
+  assert.equal(secondary.isDestroyed(), false, 'Cancel must preserve the window');
+  closeChoice = 1;
   await secondary.webContents.executeJavaScript(
     'window.onbeforeunload = event => { event.preventDefault(); event.returnValue = "Do not leave"; }; void 0;',
     true,
@@ -163,6 +286,10 @@ async function run() {
   assert.equal(main.isVisible(), true);
   assert.equal(main.isDestroyed(), false);
   assert.equal(main.getTitle(), 'Press Cmd+Q again to quit Teams');
+  const notice = BrowserWindow.getAllWindows().find(window => window.getTitle() === 'Confirm Quit');
+  assert.ok(notice, 'First quit should create a visible reminder without moving focus');
+  await waitFor(() => notice.isVisible());
+  assert.equal(notice.isFocusable(), false);
   main.webContents.sendInputEvent({
     type: 'keyDown', keyCode: 'Q', modifiers: ['meta', 'isautorepeat'],
   });
@@ -193,7 +320,8 @@ run().then(() => finish(0), (error) => {
 async function finish(code) {
   for (const window of BrowserWindow.getAllWindows()) window.destroy();
   try {
-    if (profile) await rm(profile, { recursive: true, force: true });
+    if (app.isReady()) await session.fromPartition('persist:teams').clearStorageData();
+    if (profile) await rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   } catch (error) {
     console.error('Shortcut test cleanup failed', error);
     code = 1;

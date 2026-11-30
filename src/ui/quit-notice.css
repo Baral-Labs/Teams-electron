@@ -1,0 +1,3 @@
+:root { color-scheme: light dark; font: 14px -apple-system, BlinkMacSystemFont, sans-serif; background: Canvas; color: CanvasText; }
+body { display: grid; gap: 8px; place-content: center; margin: 0; height: 88px; text-align: center; }
+span { opacity: .7; font-size: 12px; }

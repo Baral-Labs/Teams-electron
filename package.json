@@ -1,15 +1,16 @@
 {
   "name": "teams-desktop-wrapper",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Unofficial macOS Teams web wrapper with default-browser external links",
   "main": "src/main.cjs",
   "author": "Local development",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/policy.test.cjs",
+    "test": "node --test test/*.test.cjs",
     "test:electron": "electron test/smoke.cjs && electron test/window-shortcuts.cjs",
     "test:live": "electron test/live.cjs",
+    "test:packaged": "node test/packaged.cjs",
     "pack": "electron-builder --mac --dir --publish never",
     "dist": "electron-builder --mac dmg --publish never"
   },
@@ -22,6 +23,12 @@
     "productName": "Teams",
     "publish": null,
     "asar": true,
+    "extraResources": [
+      {
+        "from": "build/teams.png",
+        "to": "teams-tray.png"
+      }
+    ],
     "files": [
       "src/**/*",
       "package.json"
