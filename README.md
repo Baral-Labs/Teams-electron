@@ -25,9 +25,21 @@ The first attempt shows a warning in the focused window's title bar.
 Use **Teams** (the menu next to View) **> New Teams Window** or **Cmd+N**
 to open another window with the same sign-in. Keep a call in one window and
 open chat in the other; use the **Window** menu to switch between numbered
-windows. Open the second window before navigating away from the call. Teams
-does not automatically move an existing call into a different window, and
-multiple windows during an authenticated call have not been verified.
+windows. The wrapper does not move an existing call into a different renderer.
+
+When the live meeting's **Leave** control is visible, clicking an app in Teams'
+left sidebar opens that app in a companion window instead of removing the meeting
+view. Later sidebar clicks reuse that companion. Use **Teams > Return to Meeting
+Window** or **Cmd+Option+R** to bring the preserved meeting window forward.
+The windows share your sign-in; the call stays in its original renderer.
+This integration recognizes Teams' current meeting and sidebar controls, does
+not capture audio/video, and does not create a picture-in-picture video overlay.
+Keyboard shortcuts, search results, and other in-page navigation are not redirected.
+The return command remembers the meeting window until it is closed; it does not
+assert that a call is still connected.
+The sidebar-to-companion workflow has been checked in an authenticated meeting.
+For navigation outside the sidebar, open another window before leaving the call
+view. Teams updates may change the controls this integration recognizes.
 
 ## Install as a macOS app
 
@@ -111,7 +123,9 @@ Screen sharing uses the macOS system picker when available (macOS 15+); if the
 picker is unavailable, the request fails visibly rather than choosing a screen
 automatically. System audio sharing is not guaranteed.
 
-No page has Node.js access or a privileged preload bridge. Chromium sandboxing,
+No page has Node.js access or an exposed privileged JavaScript bridge. A sandboxed,
+isolated preload handles only the companion-window navigation; the main process
+validates its origin and app identifier. Chromium sandboxing,
 context isolation, TLS validation, and web security remain enabled. The user agent
 uses the bundled Chromium version without Electron/app tokens for web compatibility;
 this does not make Electron an officially supported Microsoft browser.

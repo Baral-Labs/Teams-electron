@@ -1,6 +1,6 @@
 {
   "name": "teams-desktop-wrapper",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Unofficial macOS Teams web wrapper with default-browser external links",
   "main": "src/main.cjs",

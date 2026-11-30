@@ -7,6 +7,7 @@ const {
   TEAMS_URL, classifyURL, isTeamsURL, browserUserAgent,
 } = require('./policy.cjs');
 const { loadSettings, saveSettings } = require('./settings.cjs');
+const { configureMeetingWindows } = require('./meeting-windows.cjs');
 
 const PARTITION = 'persist:teams';
 const WEB_PREFERENCES = {
@@ -18,6 +19,7 @@ const WEB_PREFERENCES = {
   allowRunningInsecureContent: false,
   webviewTag: false,
   partition: PARTITION,
+  preload: join(__dirname, 'meeting-preload.cjs'),
 };
 const reportedBlockedProtocols = new Set();
 let activePopup = null;
@@ -293,6 +295,14 @@ function start() {
       loadTeams(window);
       return window;
     };
+    const meetingWindows = configureMeetingWindows({
+      openWindow: openTeamsWindow,
+      reportError,
+      onChange: () => {
+        const item = Menu.getApplicationMenu()?.getMenuItemById('return-to-meeting');
+        if (item) item.enabled = meetingWindows.hasMeeting();
+      },
+    });
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { role: 'appMenu' },
       { role: 'editMenu' },
@@ -303,6 +313,13 @@ function start() {
       ] },
       { label: 'Teams', submenu: [
         { label: 'New Teams Window', accelerator: 'CmdOrCtrl+N', click: openTeamsWindow },
+        {
+          id: 'return-to-meeting',
+          label: 'Return to Meeting Window',
+          accelerator: 'CmdOrCtrl+Alt+R',
+          enabled: false,
+          click: meetingWindows.focusMeeting,
+        },
         { role: 'close' },
         { label: 'Go to Teams Home', click: () => {
           const window = BrowserWindow.getFocusedWindow() || mainWindow;
