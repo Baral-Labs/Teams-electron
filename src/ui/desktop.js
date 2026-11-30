@@ -23,11 +23,12 @@ function displayState(state) {
   byId('login-status').textContent = state.login.available ?
     `macOS status: ${state.login.status}` : 'Available in the installed Mac app.';
   byId('notifications').checked = state.notificationsEnabled;
+  byId('menu-bar-icon').checked = state.showMenuBarIcon;
   byId('confirm-close').checked = state.confirmClose;
   for (const type of ['camera', 'microphone', 'screen']) {
     byId(`${type}-status`).textContent = state[type];
   }
-  byId('version').textContent = `Unofficial Teams wrapper - version ${state.version}`;
+  byId('version').textContent = `Autonomique Teams Wrapper - version ${state.version}`;
 }
 
 function stopMonitoring() {
@@ -78,7 +79,7 @@ async function initialize() {
   const diagnostics = new URLSearchParams(location.search).get('view') === 'diagnostics';
   byId(diagnostics ? 'diagnostics' : 'preferences').hidden = false;
   byId('heading').textContent = diagnostics ? 'Diagnostics' : 'Preferences';
-  document.title = `Teams ${diagnostics ? 'Diagnostics' : 'Preferences'}`;
+  document.title = `Autonomique Teams Wrapper ${diagnostics ? 'Diagnostics' : 'Preferences'}`;
   if (diagnostics) {
     byId('subtitle').textContent = 'On-demand CPU and memory usage. No telemetry.';
     byId('monitor').addEventListener('click', () => {
@@ -100,6 +101,7 @@ async function initialize() {
   byId('subtitle').textContent = 'Desktop behavior and macOS privacy controls.';
   displayState(await window.desktop.getState());
   for (const [id, key] of [['login', 'launchAtLogin'], ['notifications', 'notificationsEnabled'],
+    ['menu-bar-icon', 'showMenuBarIcon'],
     ['confirm-close', 'confirmClose']]) {
     byId(id).addEventListener('change', () => action(async () => {
       const element = byId(id);

@@ -1,4 +1,4 @@
-# Teams for macOS (unofficial Electron wrapper)
+# Autonomique Teams Wrapper
 
 An unofficial Electron desktop shell for Teams on the web. It bundles Chromium;
 Edge and an installed PWA are not required. This is not a replacement implementation
@@ -21,7 +21,7 @@ keeps Teams running; click the Dock icon to reopen it. Closing another Teams win
 asks for confirmation by default, because it can end a call or unsaved work.
 This is a general warning, not call detection; disable it in Preferences if desired.
 Authentication popups can close automatically to finish sign-in without this warning.
-To quit, use **Teams > Quit Teams** or **Cmd+Q** twice within three seconds.
+To quit, use **Autonomique Teams Wrapper > Quit** or **Cmd+Q** twice within three seconds.
 The first attempt shows a visible three-second reminder without taking keyboard
 focus, along with a title-bar warning and beep.
 
@@ -46,8 +46,8 @@ view. Teams updates may change the controls this integration recognizes.
 
 ## Desktop preferences and shortcuts
 
-Open **Teams > Preferences...** with **Cmd+,** for launch at login,
-notification preferences, and the additional-window close warning. Permission
+Open **Autonomique Teams Wrapper > Preferences...** with **Cmd+,** for launch at login,
+notification preferences, the optional menu-bar icon, and the additional-window close warning. Permission
 statuses and buttons link directly to the relevant macOS System Settings panes;
 the app does not reset system permissions.
 
@@ -58,9 +58,11 @@ order on the next launch; additional windows and calls are not automatically
 reopened. Web-created authentication/meeting popups retain their requested sizes
 but are not saved as numbered window layouts.
 
-The Dock context menu and Teams menu-bar icon provide Show Teams, New Teams
+The Dock context menu and optional menu-bar icon provide Show Teams, New Teams
 Window, Return to Meeting Window, open-window shortcuts, Preferences, and
 Diagnostics. Use **View > Zoom In/Out/Actual Size** for independent window zoom.
+The menu-bar icon is off by default and can be enabled in Preferences; the Dock
+menu remains available either way.
 
 **Settings > Diagnostics...** opens an opt-in CPU/resident-memory monitor.
 It samples every two seconds only after **Start Monitoring**, pauses while

@@ -430,7 +430,7 @@ function start() {
       rememberWindow.get(window)?.();
     };
     Menu.setApplicationMenu(Menu.buildFromTemplate([
-      { label: 'Teams', submenu: [
+      { label: 'Autonomique Teams Wrapper', submenu: [
         { role: 'about' }, { type: 'separator' },
         { label: 'Preferences...', accelerator: 'CmdOrCtrl+,', click: () => desktop.openPanel('preferences') },
         { type: 'separator' }, { role: 'services' },

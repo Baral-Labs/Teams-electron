@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { mkdtemp, readFile, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { app, BrowserWindow, dialog, Menu, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, dialog, Menu, session, shell, systemPreferences, Tray } = require('electron');
 const { start } = require('../src/main.cjs');
 const { loadSettings } = require('../src/settings.cjs');
 
@@ -40,6 +40,12 @@ async function run() {
   };
   dialog.showErrorBox = (title, message) => { throw new Error(`${title}: ${message}`); };
   await writeFile(join(profile, 'settings.json'), '{damaged');
+  const trays = [];
+  const setToolTip = Tray.prototype.setToolTip;
+  Tray.prototype.setToolTip = function (...args) {
+    trays.push(this);
+    return setToolTip.apply(this, args);
+  };
   let openAtLogin = false;
   app.getLoginItemSettings = () => ({ openAtLogin });
   app.setLoginItemSettings = (settings) => { openAtLogin = settings.openAtLogin; };
@@ -61,6 +67,8 @@ async function run() {
   await waitFor(async () => await main.webContents.executeJavaScript(
     '!!document.querySelector("[data-tid=app-bar-wrapper]")',
   ));
+  assert.equal(app.getName(), 'Teams');
+  assert.equal(trays.length, 0, 'Menu-bar icon must be disabled by default');
   const teamsMenu = Menu.getApplicationMenu().items.find((item) =>
     item.submenu?.items.some((entry) => entry.label === 'New Teams Window')).submenu;
   const newWindow = teamsMenu.items.find((item) => item.label === 'New Teams Window');
@@ -119,6 +127,24 @@ async function run() {
     '!!document.getElementById("version").textContent',
   ));
   assert.equal(await preferences.webContents.executeJavaScript('typeof require'), 'undefined');
+  assert.equal(await preferences.webContents.executeJavaScript(
+    'document.getElementById("menu-bar-icon").checked',
+  ), false);
+  await preferences.webContents.executeJavaScript('document.getElementById("menu-bar-icon").click()');
+  await waitFor(() => trays.length === 1);
+  await waitFor(async () => loadSettings(profile).showMenuBarIcon);
+  assert.equal(trays[0].isDestroyed(), false);
+  assert.ok(app.dock.getMenu(), 'Dock shortcuts remain available with the icon enabled');
+  await preferences.webContents.executeJavaScript('document.getElementById("menu-bar-icon").click()');
+  await waitFor(() => trays[0].isDestroyed());
+  assert.equal(loadSettings(profile).showMenuBarIcon, false);
+  assert.ok(app.dock.getMenu(), 'Dock shortcuts remain available with the icon disabled');
+  await preferences.webContents.executeJavaScript('document.getElementById("menu-bar-icon").click()');
+  await waitFor(() => trays.length === 2);
+  assert.equal(trays[1].isDestroyed(), false);
+  await preferences.webContents.executeJavaScript('document.getElementById("menu-bar-icon").click()');
+  await waitFor(() => trays[1].isDestroyed());
+  Tray.prototype.setToolTip = setToolTip;
   assert.equal(await main.webContents.executeJavaScript('typeof window.desktop'), 'undefined');
   assert.equal(await preferences.webContents.executeJavaScript(
     'window.desktop.diagnostics().then(() => false, error => /rejected/.test(error.message))',

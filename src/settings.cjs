@@ -2,7 +2,9 @@ const { readFileSync, writeFileSync, renameSync } = require('node:fs');
 const { join } = require('node:path');
 const { randomUUID } = require('node:crypto');
 
-const defaultSettings = () => ({ notificationsEnabled: true, confirmClose: true, windows: {} });
+const defaultSettings = () => ({
+  notificationsEnabled: true, confirmClose: true, showMenuBarIcon: false, windows: {},
+});
 
 function decodeSettings(contents) {
   let value;
@@ -17,7 +19,7 @@ function decodeSettings(contents) {
   };
   if (!value || Array.isArray(value) || typeof value !== 'object') invalid();
   const settings = defaultSettings();
-  for (const key of ['notificationsEnabled', 'confirmClose']) {
+  for (const key of ['notificationsEnabled', 'confirmClose', 'showMenuBarIcon']) {
     if (value[key] !== undefined) {
       if (typeof value[key] !== 'boolean') invalid();
       settings[key] = value[key];

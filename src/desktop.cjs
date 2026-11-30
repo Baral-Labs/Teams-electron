@@ -5,6 +5,7 @@ const { pathToFileURL } = require('node:url');
 function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
   meetingWindows, teamsWindows, requestMedia, testNotification, reportError, onLoginChange }) {
   const panels = new Map();
+  let tray = null;
   const panelPath = join(__dirname, 'ui', 'desktop.html');
   const panelURL = pathToFileURL(panelPath).href;
   const systemSettings = {
@@ -20,6 +21,7 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
     return {
       notificationsEnabled: getSettings().notificationsEnabled,
       confirmClose: getSettings().confirmClose,
+      showMenuBarIcon: getSettings().showMenuBarIcon,
       login: {
         available: app.isPackaged && process.platform === 'darwin',
         enabled: login.openAtLogin || login.status === 'requires-approval',
@@ -35,7 +37,7 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
   function update(patch) {
     if (!patch || Array.isArray(patch) || typeof patch !== 'object' ||
         Object.entries(patch).some(([key, value]) =>
-          !['notificationsEnabled', 'confirmClose', 'launchAtLogin'].includes(key) ||
+          !['notificationsEnabled', 'confirmClose', 'showMenuBarIcon', 'launchAtLogin'].includes(key) ||
           typeof value !== 'boolean')) {
       throw new Error('Invalid preferences update.');
     }
@@ -52,7 +54,16 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
       onLoginChange();
     }
     const { launchAtLogin: _login, ...preferences } = patch;
-    if (Object.keys(preferences).length) updateSettings(preferences);
+    if (Object.keys(preferences).length) {
+      const prepared = patch.showMenuBarIcon === true && !tray;
+      if (prepared) createTray();
+      try {
+        updateSettings(preferences);
+      } catch (error) {
+        if (prepared) { tray.destroy(); tray = null; }
+        throw error;
+      }
+    }
     return state();
   }
 
@@ -103,7 +114,7 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
     let window = panels.get(kind);
     if (!window || window.isDestroyed()) {
       window = new BrowserWindow({
-        title: kind === 'preferences' ? 'Teams Preferences' : 'Teams Diagnostics',
+        title: kind === 'preferences' ? 'Autonomique Teams Wrapper Preferences' : 'Autonomique Teams Wrapper Diagnostics',
         width: 680, height: 720, minWidth: 560, minHeight: 520, show: false,
         webPreferences: {
           nodeIntegration: false, contextIsolation: true, sandbox: true,
@@ -125,15 +136,21 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
     return window;
   }
 
-  const image = nativeImage.createFromPath(app.isPackaged ?
-    join(process.resourcesPath, 'teams-tray.png') : join(__dirname, '..', 'build', 'teams.png'));
-  if (image.isEmpty()) throw new Error('Could not load the Teams menu-bar icon.');
-  const tray = new Tray(image.resize({ width: 18, height: 18 }));
-  tray.setToolTip('Teams');
-  tray.on('double-click', focusMain);
+  function createTray() {
+    const image = nativeImage.createFromPath(app.isPackaged ?
+      join(process.resourcesPath, 'teams-tray.png') : join(__dirname, '..', 'build', 'teams.png'));
+    if (image.isEmpty()) throw new Error('Could not load the menu-bar icon.');
+    tray = new Tray(image.resize({ width: 18, height: 18 }));
+    tray.setToolTip('Autonomique Teams Wrapper');
+    tray.on('double-click', focusMain);
+  }
 
   function refresh() {
-    if (tray.isDestroyed()) return;
+    if (getSettings().showMenuBarIcon && !tray) createTray();
+    else if (!getSettings().showMenuBarIcon && tray) {
+      tray.destroy();
+      tray = null;
+    }
     const shortcuts = () => [
       { label: 'Show Teams', click: focusMain },
       { label: 'New Teams Window', click: openWindow },
@@ -152,12 +169,12 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
       { label: 'Preferences...', click: () => openPanel('preferences') },
       { label: 'Diagnostics...', click: () => openPanel('diagnostics') },
     ];
-    tray.setContextMenu(Menu.buildFromTemplate([
+    if (tray) tray.setContextMenu(Menu.buildFromTemplate([
       ...shortcuts(), { type: 'separator' }, { role: 'quit' },
     ]));
     app.dock?.setMenu(Menu.buildFromTemplate(shortcuts()));
   }
-  app.once('will-quit', () => tray.destroy());
+  app.once('will-quit', () => { if (tray) tray.destroy(); });
   refresh();
   return { openPanel, refresh, update, state };
 }

@@ -28,6 +28,8 @@ test('existing preferences migrate, layouts persist, and malformed values are re
     const settings = loadSettings(directory);
     assert.equal(settings.notificationsEnabled, false);
     assert.equal(settings.confirmClose, true);
+    assert.equal(settings.showMenuBarIcon, false);
+    settings.showMenuBarIcon = true;
     settings.windows['1'] = {
       bounds: { x: -1200, y: 30, width: 900, height: 700 },
       zoom: 1.2, maximized: false, alwaysOnTop: true,
@@ -35,6 +37,8 @@ test('existing preferences migrate, layouts persist, and malformed values are re
     saveSettings(directory, settings);
     assert.deepEqual(loadSettings(directory), settings);
     writeFileSync(join(directory, 'settings.json'), '{"confirmClose":"false"}');
+    assert.throws(() => loadSettings(directory), error => error.code === 'INVALID_SETTINGS');
+    writeFileSync(join(directory, 'settings.json'), '{"showMenuBarIcon":"false"}');
     assert.throws(() => loadSettings(directory), error => error.code === 'INVALID_SETTINGS');
     writeFileSync(join(directory, 'settings.json'), JSON.stringify({
       windows: { 1: { ...settings.windows['1'], zoom: 20 } },

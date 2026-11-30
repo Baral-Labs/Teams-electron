@@ -50,26 +50,35 @@ async function run() {
       socket.addEventListener('open', resolve, { once: true });
       socket.addEventListener('error', reject, { once: true });
     });
-    const result = await new Promise((resolve, reject) => {
-      evaluationTimeout = setTimeout(() => reject(new Error('Packaged renderer did not respond.')), 5000);
-      socket.addEventListener('message', event => {
-        const message = JSON.parse(event.data);
-        if (message.id !== 1) return;
-        if (message.error) reject(new Error(message.error.message));
-        else resolve(message.result.result.value);
+    let requestId = 0;
+    const state = await waitFor(async () => {
+      const id = ++requestId;
+      const result = await new Promise((resolve, reject) => {
+        evaluationTimeout = setTimeout(() => reject(new Error('Packaged renderer did not respond.')), 5000);
+        const receive = event => {
+          const message = JSON.parse(event.data);
+          if (message.id !== id) return;
+          socket.removeEventListener('message', receive);
+          clearTimeout(evaluationTimeout);
+          if (message.error) reject(new Error(message.error.message));
+          else resolve(message.result.result.value);
+        };
+        socket.addEventListener('message', receive);
+        socket.send(JSON.stringify({
+          id, method: 'Runtime.evaluate', params: {
+            expression: 'JSON.stringify({url:location.href, node:typeof require, bridge:typeof window.desktop, width:innerWidth, userAgent:navigator.userAgent})',
+            returnByValue: true,
+          },
+        }));
       });
-      socket.send(JSON.stringify({
-        id: 1, method: 'Runtime.evaluate', params: {
-          expression: 'JSON.stringify({node:typeof require, bridge:typeof window.desktop, width:innerWidth})',
-          returnByValue: true,
-        },
-      }));
+      const value = JSON.parse(result);
+      return classifyURL(value.url) === 'internal' && value;
     });
-    const state = JSON.parse(result);
     assert.equal(state.node, 'undefined');
     assert.equal(state.bridge, 'undefined');
     assert.ok(state.width > 0);
-    console.log('Packaged Teams launched with its bundled menu-bar icon and a responsive isolated renderer.');
+    assert.doesNotMatch(state.userAgent, /Electron|Autonomique|Teams Wrapper/i);
+    console.log('Packaged Autonomique Teams Wrapper launched with a responsive isolated renderer.');
   } finally {
     clearTimeout(evaluationTimeout);
     socket?.close();
