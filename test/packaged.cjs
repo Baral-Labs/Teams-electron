@@ -78,7 +78,7 @@ async function run() {
     assert.equal(state.node, 'undefined');
     assert.equal(state.bridge, 'undefined');
     assert.ok(state.width > 0);
-    assert.doesNotMatch(state.userAgent, /Electron|Autonomique|Teams Wrapper/i);
+    assert.doesNotMatch(state.userAgent, /Electron|Teams-electron|Teams Wrapper/i);
     const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     const shells = targets.filter(item => item.type === 'page' && /\/tabbar\.html$/.test(item.url));
     assert.equal(shells.length, 1, 'The packaged window has one local tab bar shell');
@@ -103,7 +103,7 @@ async function run() {
       } }));
     });
     assert.deepEqual(JSON.parse(shellState), { height: 38, node: 'undefined', bridge: 'object' });
-    console.log('Packaged Autonomique Teams Wrapper launched with a responsive isolated renderer.');
+    console.log('Packaged Teams-electron launched with a responsive isolated renderer.');
   } finally {
     clearTimeout(evaluationTimeout);
     socket?.close();

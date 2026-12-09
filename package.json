@@ -1,10 +1,12 @@
 {
   "name": "teams-desktop-wrapper",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
-  "description": "Autonomique Teams Wrapper for macOS with default-browser external links",
+  "license": "GPL-3.0",
+  "description": "Lightweight macOS Electron wrapper for Microsoft Teams with native tabs and default-browser external links",
   "main": "src/main.cjs",
-  "author": "Local development",
+  "author": "Baral Labs",
+  "repository": "https://github.com/Baral-Labs/Teams-electron",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.cjs",

@@ -585,7 +585,7 @@ function start() {
       else if (action === 'hard-reload') window?.webContents.reloadIgnoringCache();
     };
     Menu.setApplicationMenu(Menu.buildFromTemplate([
-      { label: 'Autonomique Teams Wrapper', submenu: [
+      { label: 'Teams-electron', submenu: [
         { role: 'about' }, { type: 'separator' },
         { label: 'Preferences...', accelerator: 'CmdOrCtrl+,', click: () => desktop.openPanel('preferences') },
         { type: 'separator' }, { role: 'services' },

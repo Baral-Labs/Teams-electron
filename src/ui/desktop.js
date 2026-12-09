@@ -28,7 +28,7 @@ function displayState(state) {
   for (const type of ['camera', 'microphone', 'screen']) {
     byId(`${type}-status`).textContent = state[type];
   }
-  byId('version').textContent = `Autonomique Teams Wrapper - version ${state.version}`;
+  byId('version').textContent = `Teams-electron - version ${state.version}`;
 }
 
 function stopMonitoring() {
@@ -79,7 +79,7 @@ async function initialize() {
   const diagnostics = new URLSearchParams(location.search).get('view') === 'diagnostics';
   byId(diagnostics ? 'diagnostics' : 'preferences').hidden = false;
   byId('heading').textContent = diagnostics ? 'Diagnostics' : 'Preferences';
-  document.title = `Autonomique Teams Wrapper ${diagnostics ? 'Diagnostics' : 'Preferences'}`;
+  document.title = `Teams-electron ${diagnostics ? 'Diagnostics' : 'Preferences'}`;
   if (diagnostics) {
     byId('subtitle').textContent = 'On-demand CPU and memory usage. No telemetry.';
     byId('monitor').addEventListener('click', () => {

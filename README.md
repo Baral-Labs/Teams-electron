@@ -1,10 +1,24 @@
-# Autonomique Teams Wrapper
+# Teams-electron
 
-An unofficial Electron desktop shell for Teams on the web. It bundles Chromium;
-Edge and an installed PWA are not required. This is not a replacement implementation
-of Teams or a Microsoft-supported Teams client.
+An unofficial Electron desktop wrapper for Microsoft Teams on the web, built for macOS. It adds a native top tab bar with virtual chat tabs, dedicated views for sidebar apps like Copilot or Loop, default-browser external links, and macOS desktop controls. It bundles Chromium, so Edge or an installed PWA is not required. This is not affiliated with or supported by Microsoft.
 
-## Run
+## Download
+
+Grab the latest macOS (Apple Silicon) `.dmg` from the [GitHub Releases](https://github.com/Baral-Labs/Teams-electron/releases/latest) page and drag `Teams.app` to `/Applications`.
+
+Because builds use local ad-hoc signing instead of Apple notarization, macOS blocks the first launch. Either approve it in **System Settings > Privacy & Security > Open Anyway**, or run:
+
+```sh
+xattr -rd com.apple.quarantine /Applications/Teams.app
+```
+
+## Tabs and shortcuts
+
+- **Chats (single renderer):** Single-click a chat to switch in the active tab. Double-click, **Cmd+Click**, or middle-click a chat to open it in a new virtual tab. **Cmd+T** or **+** also opens a lightweight chat tab on the primary view without spawning an extra renderer.
+- **Sidebar apps (dedicated views):** **Cmd+Click** or middle-click any app in Teams' left sidebar (Copilot, Loop, Calendar, Teams) to open it in its own view so your Chat sidebar stays mounted and clickable. Closing that tab destroys its renderer and frees its memory.
+- **Shortcuts:** **Cmd+1-9** jump to tabs, **Cmd+Shift+[ / ]** and **Ctrl+Tab** cycle tabs, **Cmd+Shift+T** reopens a closed tab, **Cmd+W** closes the active tab (or hides the main window when one tab remains), and **Cmd+N** opens another Teams window. Teams' own **Cmd+E**, **Cmd+K**, and **Cmd+G** shortcuts stay untouched.
+
+## Run from source
 
 Requires Node.js 22.12+ and npm.
 
@@ -22,7 +36,7 @@ keeps Teams running; click the Dock icon to reopen it. Closing another Teams win
 asks for confirmation by default, because it can end a call or unsaved work.
 This is a general warning, not call detection; disable it in Preferences if desired.
 Authentication popups can close automatically to finish sign-in without this warning.
-To quit, use **Autonomique Teams Wrapper > Quit** or **Cmd+Q** twice within three seconds.
+To quit, use **Teams-electron > Quit** or **Cmd+Q** twice within three seconds.
 The first attempt shows a visible three-second reminder without taking keyboard
 focus, along with a tab-bar warning and beep.
 
@@ -72,7 +86,7 @@ view. Teams updates may change the controls this integration recognizes.
 
 ## Desktop preferences and shortcuts
 
-Open **Autonomique Teams Wrapper > Preferences...** with **Cmd+,** for launch at login,
+Open **Teams-electron > Preferences...** with **Cmd+,** for launch at login,
 notification preferences, the optional menu-bar icon, and the additional-window close warning. Permission
 statuses and buttons link directly to the relevant macOS System Settings panes;
 the app does not reset system permissions.
@@ -220,3 +234,7 @@ It cannot verify an authenticated account or an organization's sign-in policy.
 The packaged check launches the built app with a disposable profile and a
 temporary loopback-only diagnostic endpoint, checks startup and renderer
 isolation, then closes it and removes the profile. It does not use your sign-in.
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE).

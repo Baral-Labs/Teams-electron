@@ -116,7 +116,7 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
     let window = panels.get(kind);
     if (!window || window.isDestroyed()) {
       window = new BrowserWindow({
-        title: kind === 'preferences' ? 'Autonomique Teams Wrapper Preferences' : 'Autonomique Teams Wrapper Diagnostics',
+        title: kind === 'preferences' ? 'Teams-electron Preferences' : 'Teams-electron Diagnostics',
         width: 680, height: 720, minWidth: 560, minHeight: 520, show: false,
         webPreferences: {
           nodeIntegration: false, contextIsolation: true, sandbox: true,
@@ -143,7 +143,7 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
       join(process.resourcesPath, 'teams-tray.png') : join(__dirname, '..', 'build', 'teams.png'));
     if (image.isEmpty()) throw new Error('Could not load the menu-bar icon.');
     tray = new Tray(image.resize({ width: 18, height: 18 }));
-    tray.setToolTip('Autonomique Teams Wrapper');
+    tray.setToolTip('Teams-electron');
     tray.on('double-click', focusMain);
   }
 
