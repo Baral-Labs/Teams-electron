@@ -89,6 +89,26 @@ if (process.isMainFrame) {
     !!row.querySelector('[data-tid*="unread"], [class*="unread" i], [class*="bold" i]') || /unread/i.test(row.className || '');
   const allRows = () => [...document.querySelectorAll(rows)];
   const allApps = () => [...document.querySelectorAll(appButtons)];
+  let cancelAppNavigation = null;
+  ipcRenderer.on('tabs:navigate-app', (_event, appId) => {
+    if (!isTabPage() || typeof appId !== 'string' || !appId || appId.length > 508) return;
+    cancelAppNavigation?.();
+    const finish = ok => {
+      observer.disconnect(); clearTimeout(timer); cancelAppNavigation = null;
+      if (!ok) ipcRenderer.send('tabs:hint', 'This Teams app is not currently available in the sidebar.');
+    };
+    const selectApp = () => {
+      const button = allApps().find(el => appInfo(el).chatKey === `app:${appId}`);
+      if (!button || !button.getClientRects().length || button.disabled) return;
+      if (inCall()) { finish(false); return; }
+      button.click(); finish(true);
+    };
+    const observer = new MutationObserver(selectApp);
+    const timer = setTimeout(() => finish(false), 15000);
+    cancelAppNavigation = () => { observer.disconnect(); clearTimeout(timer); cancelAppNavigation = null; };
+    observer.observe(document, { childList: true, subtree: true, attributes: true });
+    selectApp();
+  });
   const matchRow = tab => {
     if (tab.chatKey && tab.chatKey.startsWith('app:')) {
       const appId = tab.chatKey.slice(4);
@@ -102,6 +122,7 @@ if (process.isMainFrame) {
       (tab.title && candidates.find(row => rowInfo(row).title.toLowerCase() === tab.title.toLowerCase()));
   };
   let observedTabs = [];
+  let dedicatedView = false;
   let reportTimer;
   let lastReport = '';
   const report = () => {
@@ -140,13 +161,13 @@ if (process.isMainFrame) {
     const appBtn = appForEvent(event);
     if (appBtn && event.metaKey && !inCall()) {
       event.preventDefault(); event.stopImmediatePropagation();
-      ipcRenderer.send('tabs:open-chat', appInfo(appBtn));
+      ipcRenderer.send('tabs:open-app', appInfo(appBtn));
       schedule();
       return;
     }
     const row = rowForEvent(event);
     if (!row) return;
-    if (event.metaKey) {
+    if (event.metaKey || dedicatedView) {
       event.preventDefault(); event.stopImmediatePropagation();
       ipcRenderer.send('tabs:open-chat', rowInfo(row));
     } else if (event.detail === 1) ipcRenderer.send('tabs:gesture-start');
@@ -164,7 +185,7 @@ if (process.isMainFrame) {
     const appBtn = appForEvent(event);
     if (appBtn && !inCall()) {
       event.preventDefault(); event.stopImmediatePropagation();
-      ipcRenderer.send('tabs:open-chat', appInfo(appBtn));
+      ipcRenderer.send('tabs:open-app', appInfo(appBtn));
       return;
     }
     const row = rowForEvent(event);
@@ -172,7 +193,7 @@ if (process.isMainFrame) {
     event.preventDefault(); event.stopImmediatePropagation();
     ipcRenderer.send('tabs:open-chat', rowInfo(row));
   }, true);
-  ipcRenderer.on('tabs:observe', (_event, tabs) => { observedTabs = Array.isArray(tabs) ? tabs : []; schedule(); });
+  ipcRenderer.on('tabs:observe', (_event, tabs, kind) => { observedTabs = Array.isArray(tabs) ? tabs : []; dedicatedView = kind === 'view'; schedule(); });
   ipcRenderer.on('tabs:activate-chat', (_event, tab) => {
     if (!isTabPage() || !tab || typeof tab !== 'object') return;
     const row = matchRow(tab);

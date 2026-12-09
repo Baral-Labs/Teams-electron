@@ -14,6 +14,7 @@ const text = (value, limit) => typeof value === 'string' ? value.trim().slice(0,
 function makeTab(data = {}, allowURL) {
   return {
     id: randomUUID(), title: cleanTitle(data.title),
+    kind: data.kind === 'view' || (data.kind !== 'chat' && typeof data.chatKey === 'string' && data.chatKey.startsWith('app:')) ? 'view' : 'chat',
     url: canonicalURL(data.url, allowURL) || TEAMS_URL,
     chatKey: text(data.chatKey, 512) || null,
     pinned: data.pinned === true, unread: data.unread === true,
@@ -42,9 +43,10 @@ class VirtualTabs {
   select(id) { if (this.tabs.some(tab => tab.id === id)) this.activeId = id; return this.active; }
   open(data = {}, { deduplicate = false } = {}) {
     const candidate = makeTab(data, this.allowURL);
-    const existing = deduplicate && this.tabs.find(tab =>
+    const existing = deduplicate && this.tabs.find(tab => tab.kind === candidate.kind && (
       (candidate.chatKey && tab.chatKey === candidate.chatKey) ||
-      ((candidate.url !== TEAMS_URL || !candidate.chatKey) && tab.url === candidate.url));
+      (!candidate.chatKey?.startsWith('app:') && !tab.chatKey?.startsWith('app:') &&
+        (candidate.url !== TEAMS_URL || !candidate.chatKey) && tab.url === candidate.url)));
     if (existing) return this.select(existing.id);
     this.tabs.push(candidate); this.sort(); this.activeId = candidate.id; return candidate;
   }

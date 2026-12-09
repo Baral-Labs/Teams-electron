@@ -55,6 +55,7 @@ async function run() {
           onclick="window.selectedApp='chat'"><span>Chat</span></button>
         <button data-tid="ef56c0de-36fc-4ef8-b417-3d82ba9d073c"
           onclick="window.selectedApp='calendar'">Calendar</button>
+        <button data-tid="copilot-app" aria-label="Copilot" onclick="window.selectedApp='copilot'; document.querySelector('[data-tid=chat-list]').remove()">Copilot</button>
       </nav>`;
   const chatFixture = `<div data-tid="chat-list">
     <div data-tid="chat-list-item" data-chat-key="sarah" data-title="Sarah Chen" role="treeitem"><a href="#sarah">Sarah Chen</a></div>
@@ -62,7 +63,7 @@ async function run() {
     <div data-tid="chat-list-item" data-chat-key="ops" data-title="Operations" role="treeitem"><a href="#ops">Operations</a><i data-tid="unread-dot"></i></div>
   </div>`;
   await session.fromPartition('persist:teams').protocol.handle('https', () =>
-    new Response(`<title>Teams mock</title><main>${chatFixture}</main><script>
+    new Response(`<title>Teams mock</title><div id="teams-header" style="-webkit-app-region:drag">header</div><main>${chatFixture}</main><script>
       window.__bootNonce = Math.random();
       document.querySelectorAll('[data-chat-key]').forEach(row => row.addEventListener('click', event => {
         event.preventDefault();
@@ -89,6 +90,7 @@ async function run() {
   const controller = main.tabController;
   await waitFor(async () => await main.webContents.executeJavaScript('document.querySelectorAll(".tab").length') === 1);
   assert.equal(main.contentView.children.length, 1, 'Only one Teams WebContentsView is mounted');
+  assert.equal(main.getTabViewCount(), 1);
   assert.deepEqual(main.contentView.children[0].getBounds(), {
     x: 0, y: 38, width: main.getContentSize()[0], height: main.getContentSize()[1] - 38,
   });
@@ -120,9 +122,30 @@ async function run() {
   await clickRow('ops', { metaKey: true });
   await waitFor(() => controller.model.active.chatKey === 'ops');
   assert.equal(controller.model.tabs.length, 3, 'Opening the same chat focuses its existing tab');
+  assert.equal(main.getTabViewCount(), 1);
+  await contents.executeJavaScript(`document.querySelector('[data-tid="copilot-app"]').dispatchEvent(new MouseEvent('click', { bubbles:true, cancelable:true, metaKey:true }))`);
+  await waitFor(() => controller.model.active.chatKey === 'app:copilot-app');
+  const copilotId = controller.model.activeId;
+  const copilot = main.getTeamsWebContents();
+  assert.equal(main.getTabViewCount(), 2);
+  await waitFor(async () => !copilot.isLoading() && await copilot.executeJavaScript('window.selectedApp') === 'copilot');
+  assert.equal(await contents.executeJavaScript('location.hash'), '#ops');
+  assert.equal(await contents.executeJavaScript('!!document.querySelector("[data-tid=chat-list]")'), true);
+  await waitFor(async () => await Promise.all([contents, copilot].map(target => target.executeJavaScript('getComputedStyle(document.getElementById("teams-header")).webkitAppRegion'))).then(styles => styles.every(style => style === 'no-drag')));
+  controller.select(sarah.id);
+  await waitFor(async () => await contents.executeJavaScript('location.hash') === '#sarah');
+  assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce);
+  const copilotView = main.contentView.children.find(view => view.webContents === copilot);
+  controller.command('force-close', copilotId);
+  await waitFor(() => copilot.isDestroyed());
+  assert.equal(main.getTabViewCount(), 1);
+  assert.equal(main.contentView.children.includes(copilotView), false);
+  controller.select(controller.model.tabs.find(tab => tab.chatKey === 'ops').id);
+  await waitFor(() => controller.pending === null);
   const press = (keyCode, modifiers) => {
-    contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
-    contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+    const active = main.getTeamsWebContents();
+    active.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+    active.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
   };
   press('1', ['meta']);
   await waitFor(() => controller.model.activeId === sarah.id);
@@ -140,7 +163,10 @@ async function run() {
   }
   press('T', ['meta']);
   await waitFor(() => controller.model.tabs.length === 4);
+  assert.equal(main.getTabViewCount(), 2);
+  assert.equal(controller.model.active.kind, 'view');
   const newId = controller.model.activeId;
+  const newViewContents = main.getTeamsWebContents();
   await main.webContents.executeJavaScript(`window.tabbar.action('pin', '${newId}')`);
   await waitFor(() => controller.model.tabs[0].id === newId && controller.model.active.pinned);
   press('W', ['meta']);
@@ -150,8 +176,11 @@ async function run() {
   await waitFor(() => !controller.model.active.pinned);
   press('W', ['meta']);
   await waitFor(() => controller.model.tabs.length === 3);
+  await waitFor(() => newViewContents.isDestroyed());
+  assert.equal(main.getTabViewCount(), 1);
   press('T', ['meta', 'shift']);
   await waitFor(() => controller.model.tabs.length === 4 && controller.model.activeId === newId);
+  assert.notEqual(main.getTeamsWebContents(), newViewContents);
   assert.equal(loadSettings(profile).tabs.tabs.length, 4);
   const previous = controller.model.activeId;
   const absent = controller.model.open({ title: 'Absent', chatKey: 'absent', url: 'https://teams.cloud.microsoft/missing' });
@@ -169,6 +198,7 @@ async function run() {
   assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce);
   await main.webContents.executeJavaScript(`document.getElementById('drag').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
   await waitFor(() => controller.model.tabs.length === 2);
+  assert.equal(main.getTabViewCount(), 2);
   controller.command('close', controller.model.activeId);
   await waitFor(() => controller.model.tabs.length === 1);
   const teamsMenu = Menu.getApplicationMenu().items.find((item) =>
@@ -383,6 +413,25 @@ async function run() {
     systemPreferences.askForMediaAccess = originalAsk;
   }
 
+  controller.command('new');
+  const meetingTab = controller.model.activeId;
+  const meetingView = main.getTeamsWebContents();
+  await waitFor(async () => !meetingView.isLoading() && await meetingView.executeJavaScript('!!document.querySelector("[data-tid=app-bar-wrapper]")'));
+  await meetingView.executeJavaScript(`const hangup = document.createElement('button'); hangup.id = 'hangup-button'; hangup.textContent = 'Leave'; document.body.append(hangup)`);
+  await meetingView.executeJavaScript(clickChat);
+  await waitFor(() => BrowserWindow.getAllWindows().length === 2);
+  const viewCompanion = BrowserWindow.getAllWindows().find(window => window !== main);
+  await waitFor(async () => !viewCompanion.getTeamsWebContents().isLoading() && await viewCompanion.getTeamsWebContents().executeJavaScript('window.selectedApp') === 'chat');
+  controller.select(sarah.id);
+  await waitFor(() => main.getTeamsWebContents() === contents);
+  returnToMeeting.click(returnToMeeting, viewCompanion, {});
+  await waitFor(() => controller.model.activeId === meetingTab && main.getTeamsWebContents() === meetingView);
+  assert.equal(await meetingView.executeJavaScript('!!document.getElementById("hangup-button")'), true);
+  viewCompanion.close();
+  await waitFor(() => viewCompanion.isDestroyed());
+  controller.command('force-close', meetingTab);
+  await waitFor(() => meetingView.isDestroyed());
+
   newWindow.click(newWindow, main, {});
   await waitFor(() => BrowserWindow.getAllWindows().length === 2);
   const secondary = BrowserWindow.getAllWindows().find((item) => item !== main);
@@ -391,6 +440,14 @@ async function run() {
   secondary.close();
   assert.equal(secondary.isDestroyed(), false, 'Cancel must preserve the window');
   closeChoice = 1;
+  const secondaryPrimary = secondary.getPrimaryTeamsWebContents();
+  const secondaryChatId = secondary.tabController.model.activeId;
+  secondary.tabController.command('new');
+  const secondaryTabId = secondary.tabController.model.activeId;
+  const secondaryView = secondary.getTeamsWebContents();
+  await waitFor(() => !secondaryView.isLoading());
+  secondary.tabController.select(secondaryChatId);
+  await waitFor(() => secondary.getTeamsWebContents() === secondaryPrimary);
   await secondary.getTeamsWebContents().executeJavaScript(
     'window.onbeforeunload = event => { event.preventDefault(); event.returnValue = "Do not leave"; }; void 0;',
     true,
@@ -400,9 +457,16 @@ async function run() {
   secondary.close();
   await waitFor(() => secondaryPrevented);
   assert.equal(secondary.isDestroyed(), false, 'Normal window close must respect page unload protection');
+  await waitFor(() => secondaryView.isDestroyed());
+  secondary.tabController.select(secondaryTabId);
+  const recreated = secondary.getTeamsWebContents();
+  assert.notEqual(recreated, secondaryView, 'A view closed before an unload veto must be lazily recreated');
+  secondary.tabController.select(secondaryChatId);
   await secondary.getTeamsWebContents().executeJavaScript('window.onbeforeunload = null');
   secondary.close();
   await waitFor(() => secondary.isDestroyed());
+  assert.equal(recreated.isDestroyed(), true);
+  assert.equal(secondaryPrimary.isDestroyed(), true);
   assert.equal(main.isDestroyed(), false);
   press('W', ['meta']);
   await waitFor(() => !main.isVisible());

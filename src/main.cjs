@@ -197,25 +197,89 @@ function createTeamsWindow(show = true, state, options = {}) {
       preload: join(__dirname, 'tabbar-preload.cjs') },
   }); } finally { creatingShell = false; }
   const fixture = fixtureOrigin(options.fixtureOrigin);
-  const view = new WebContentsView({ webPreferences: { ...WEB_PREFERENCES,
-    ...(fixture ? { additionalArguments: [`--teams-tab-fixture=${fixture}`] } : {}) } });
-  const teamsContents = view.webContents;
-  window.contentView.addChildView(view);
-  window.getTeamsWebContents = () => teamsContents;
+  const views = new Map();
+  let visibleView;
+  // Teams's PWA header must never steal clicks from the launcher or search.
+  const disableWebDragCSS = '*, *::before, *::after { -webkit-app-region: no-drag !important; app-region: no-drag !important; }';
+  const makeView = () => {
+    const view = new WebContentsView({ webPreferences: { ...WEB_PREFERENCES,
+      ...(fixture ? { additionalArguments: [`--teams-tab-fixture=${fixture}`] } : {}) } });
+    const contents = view.webContents;
+    configureWebContents(contents, options);
+    contents.on('did-finish-load', () => contents.insertCSS(disableWebDragCSS).catch(() => {}));
+    contents.on('render-process-gone', (_event, details) => {
+      if (details.reason !== 'clean-exit') reportError('Teams stopped responding', new Error(
+        `The Teams renderer exited (${details.reason}). Reload this window to try again.`,
+      ));
+    });
+    window.contentView.addChildView(view);
+    window.emit('teams-view-created', contents);
+    return view;
+  };
+  const primaryView = makeView();
+  visibleView = primaryView;
+  const teamsContents = primaryView.webContents;
+  window.getPrimaryTeamsWebContents = () => teamsContents;
+  window.getTeamsWebContents = () => visibleView.webContents;
+  window.getAllTeamsWebContents = () => [teamsContents, ...[...views.values()].map(view => view.webContents)].filter(contents => !contents.isDestroyed());
+  window.getTabViewCount = () => window.getAllTeamsWebContents().length;
+  window.getTabIdForWebContents = contents => [...views].find(([, view]) => view.webContents === contents)?.[0] ||
+    (contents === teamsContents && window.tabController?.model.active.kind === 'chat' ? window.tabController.model.activeId : null);
   const resizeView = () => {
     if (window.isDestroyed()) return;
     const [width, height] = window.getContentSize();
-    view.setBounds({ x: 0, y: 38, width, height: Math.max(0, height - 38) });
+    for (const view of [primaryView, ...views.values()]) view.setBounds({ x: 0, y: 38, width, height: Math.max(0, height - 38) });
+  };
+  window.showTabView = (tab, url) => {
+    let target = primaryView;
+    if (tab.kind === 'view') {
+      target = views.get(tab.id);
+      if (!target) {
+        target = makeView();
+        views.set(tab.id, target);
+        const createdView = target;
+        target.webContents.once('destroyed', () => {
+          if (views.get(tab.id) !== createdView) return;
+          views.delete(tab.id);
+          if (!window.isDestroyed()) window.contentView.removeChildView(createdView);
+          if (visibleView === createdView) {
+            visibleView = primaryView;
+            if (!teamsContents.isDestroyed() && !window.isDestroyed()) primaryView.setVisible(true);
+          }
+        });
+        target.setVisible(false);
+        resizeView();
+        const contents = target.webContents;
+        const appId = tab.chatKey?.startsWith('app:') ? tab.chatKey.slice(4) : null;
+        if (appId) {
+          const navigateApp = () => {
+            if (!isTeamsURL(contents.getURL()) && !(fixture && fixtureOrigin(contents.getURL()) === fixture)) return;
+            contents.removeListener('did-finish-load', navigateApp);
+            contents.send('tabs:navigate-app', appId);
+          };
+          contents.on('did-finish-load', navigateApp);
+        }
+        contents.loadURL(url).catch(error => {
+          if (!contents.isDestroyed() && error.code !== 'ERR_ABORTED') reportError('Could not load Teams', error);
+        });
+      }
+    }
+    if (visibleView !== target) { visibleView.setVisible(false); target.setVisible(true); visibleView = target; }
+    if (!target.webContents.isDestroyed()) target.webContents.focus();
+  };
+  window.removeTabView = id => {
+    const view = views.get(id);
+    if (!view) return;
+    views.delete(id);
+    if (visibleView === view) { visibleView = primaryView; if (!window.isDestroyed()) primaryView.setVisible(true); }
+    if (!window.isDestroyed()) window.contentView.removeChildView(view);
+    if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false });
   };
   resizeView();
   window.on('resize', resizeView);
-  window.once('closed', () => { if (!teamsContents.isDestroyed()) teamsContents.close(); });
-  configureWebContents(teamsContents, options);
-  // Teams's web header sets app-region: drag for PWA mode, which steals clicks
-  // on the 9-dots launcher and search bar inside a hiddenInset Electron window.
-  const disableWebDragCSS = '*, *::before, *::after { -webkit-app-region: no-drag !important; app-region: no-drag !important; }';
-  teamsContents.on('did-finish-load', () => {
-    teamsContents.insertCSS(disableWebDragCSS).catch(() => {});
+  window.once('closed', () => {
+    for (const id of [...views.keys()]) window.removeTabView(id);
+    if (!teamsContents.isDestroyed()) teamsContents.close({ waitForBeforeUnload: false });
   });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -228,11 +292,6 @@ function createTeamsWindow(show = true, state, options = {}) {
     event.preventDefault();
   });
   if (state?.maximized) window.once('ready-to-show', () => window.maximize());
-  teamsContents.on('render-process-gone', (_event, details) => {
-    reportError('Teams stopped responding', new Error(
-      `The Teams renderer exited (${details.reason}). Reload this window to try again.`,
-    ));
-  });
   return window;
 }
 
@@ -294,10 +353,8 @@ function start() {
   };
   const trackTeamsWindow = (window, key, primary = false) => {
     teamsWindows.add(window);
-    const contents = window.getTeamsWebContents?.() || window.webContents;
+    const contents = window.getPrimaryTeamsWebContents?.() || window.webContents;
     let zoom = settings.windows[key]?.zoom || 1;
-    contents.setZoomMode('isolated');
-    contents.setZoomFactor(zoom);
     const remember = () => {
       if (!key || Number(key) > 99 || window.isDestroyed()) return;
       pendingWindows[key] = {
@@ -307,20 +364,45 @@ function start() {
       clearTimeout(layoutTimer);
       layoutTimer = setTimeout(flushLayout, 400);
     };
-    contents.on('did-finish-load', () => {
-      contents.setZoomMode('isolated');
-      contents.setZoomFactor(zoom);
-    });
     for (const event of ['move', 'resize', 'maximize', 'unmaximize', 'always-on-top-changed']) {
       window.on(event, remember);
     }
     const rememberZoom = () => {
       if (window.isDestroyed()) return;
-      zoom = Math.max(0.5, Math.min(3, contents.getZoomFactor()));
+      const active = window.getTeamsWebContents?.() || contents;
+      if (active.isDestroyed()) return;
+      zoom = Math.max(0.5, Math.min(3, active.getZoomFactor()));
       remember();
     };
-    contents.on('zoom-changed', () => setImmediate(rememberZoom));
+    const trackContents = target => {
+      const applyZoom = () => { if (!target.isDestroyed()) { target.setZoomMode('isolated'); target.setZoomFactor(zoom); } };
+      applyZoom();
+      target.on('did-finish-load', applyZoom);
+      target.on('zoom-changed', () => setImmediate(rememberZoom));
+    };
+    trackContents(contents);
+    window.on('teams-view-created', trackContents);
     let closingView = false;
+    const closeViews = () => {
+      const remaining = window.getAllTeamsWebContents();
+      if (!remaining.length) { if (!window.isDestroyed()) window.close(); return; }
+      const target = remaining.at(-1);
+      const stopped = () => {
+        if (!quitting) {
+          closingView = false;
+          target.removeListener('destroyed', next);
+          // Earlier secondary views may already have closed before a later view vetoed.
+          if (!window.isDestroyed() && window.tabController?.model.active.kind === 'view') {
+            const active = window.tabController.model.active;
+            window.showTabView(active, active.url);
+          }
+        }
+      };
+      const next = () => { target.removeListener('will-prevent-unload', stopped); closeViews(); };
+      target.once('will-prevent-unload', stopped);
+      target.once('destroyed', next);
+      target.close({ waitForBeforeUnload: true });
+    };
     window.on('close', (event) => {
       remember();
       flushLayout();
@@ -329,8 +411,7 @@ function start() {
         if (window.getTeamsWebContents) {
           event.preventDefault(); closingView = true;
           window.once('closed', () => app.quit());
-          contents.once('destroyed', () => { if (!window.isDestroyed()) window.close(); });
-          contents.close({ waitForBeforeUnload: true });
+          closeViews();
         }
         return;
       }
@@ -347,8 +428,8 @@ function start() {
         event.preventDefault();
       } else if (window.getTeamsWebContents) {
         event.preventDefault();
-        contents.once('destroyed', () => { if (!window.isDestroyed()) { closingView = true; window.close(); } });
-        contents.close({ waitForBeforeUnload: true });
+        closingView = true;
+        closeViews();
       }
     });
     window.once('closed', () => {
@@ -450,10 +531,12 @@ function start() {
     }
     configureSession(session.fromPartition(PARTITION), () => settings.notificationsEnabled);
     const loadTeams = (window) => {
-      const contents = window.getTeamsWebContents?.() || window.webContents;
-      contents.loadURL(window.tabController?.model.active.url || TEAMS_URL).catch((error) => {
-        if (error.code !== 'ERR_ABORTED') reportError('Could not load Teams', error);
+      const contents = window.getPrimaryTeamsWebContents?.() || window.webContents;
+      const active = window.tabController?.model.active;
+      contents.loadURL(active?.kind === 'chat' ? active.url : TEAMS_URL).catch((error) => {
+        if (!window.isDestroyed() && !contents.isDestroyed() && error.code !== 'ERR_ABORTED') reportError('Could not load Teams', error);
       });
+      window.tabController?.restoreActive();
     };
     const openTeamsWindow = () => {
       const key = String(nextWindowNumber);
@@ -472,7 +555,7 @@ function start() {
     const meetingWindows = configureMeetingWindows({
       openWindow: openTeamsWindow,
       reportError,
-      findWindow: contents => [...teamsWindows].find(window => (window.getTeamsWebContents?.() || window.webContents) === contents),
+      findWindow: contents => [...teamsWindows].find(window => (window.getAllTeamsWebContents?.() || [window.webContents]).includes(contents)),
       onChange: () => {
         const item = Menu.getApplicationMenu()?.getMenuItemById('return-to-meeting');
         if (item) item.enabled = meetingWindows.hasMeeting();
@@ -516,6 +599,10 @@ function start() {
         { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: () => changeZoom(() => 1) },
         { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', click: () => changeZoom(zoom => zoom * 1.2) },
         { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => changeZoom(zoom => zoom / 1.2) },
+        { label: 'Toggle Developer Tools', accelerator: 'CmdOrCtrl+Alt+I', click: () => {
+          const window = BrowserWindow.getFocusedWindow();
+          if (window && teamsWindows.has(window)) (window.getTeamsWebContents?.() || window.webContents).toggleDevTools();
+        } },
         { type: 'separator' }, { role: 'togglefullscreen' },
       ] },
       { label: 'Teams', submenu: [

@@ -1,6 +1,6 @@
 {
   "name": "teams-desktop-wrapper",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "description": "Autonomique Teams Wrapper for macOS with default-browser external links",
   "main": "src/main.cjs",
@@ -11,8 +11,8 @@
     "test:electron": "electron test/smoke.cjs && electron test/window-shortcuts.cjs",
     "test:live": "electron test/live.cjs",
     "test:packaged": "node test/packaged.cjs",
-    "pack": "electron-builder --mac --dir --publish never",
-    "dist": "electron-builder --mac dmg --publish never"
+    "pack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && electron-builder --mac --dir --publish never",
+    "dist": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && electron-builder --mac dmg --publish never"
   },
   "devDependencies": {
     "electron": "45.3.3",

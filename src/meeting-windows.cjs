@@ -8,6 +8,7 @@ function configureMeetingWindows({ openWindow, reportError, onChange, findWindow
   const meetings = new Map();
   const knownMeetings = new Set();
   const pending = new Map();
+  const meetingTabs = new Map();
   let lastMeeting = null;
 
   function trustedSender(event) {
@@ -28,10 +29,12 @@ function configureMeetingWindows({ openWindow, reportError, onChange, findWindow
     }
     const meeting = findWindow(event.sender);
     if (!meeting) return;
+    meetingTabs.set(meeting, meeting.getTabIdForWebContents?.(event.sender));
     if (!knownMeetings.has(meeting)) {
       knownMeetings.add(meeting);
       meeting.once('closed', () => {
         knownMeetings.delete(meeting);
+        meetingTabs.delete(meeting);
         if (lastMeeting === meeting) lastMeeting = null;
         onChange();
       });
@@ -99,7 +102,11 @@ function configureMeetingWindows({ openWindow, reportError, onChange, findWindow
       const meeting = meetings.get(focused) ||
         (knownMeetings.has(focused) ? focused : lastMeeting) ||
         [...knownMeetings].at(-1);
-      if (meeting && !meeting.isDestroyed()) focus(meeting);
+      if (meeting && !meeting.isDestroyed()) {
+        const tabId = meetingTabs.get(meeting);
+        if (tabId) meeting.tabController?.select(tabId);
+        focus(meeting);
+      }
     },
   };
 }

@@ -53,8 +53,9 @@ async function run() {
         document.querySelectorAll('[data-tid="app-bar-wrapper"] button').forEach(btn => btn.removeAttribute('aria-pressed'));
         location.hash = row.dataset.chatKey; document.title = row.dataset.title;
       }); document.querySelector('[data-tid="copilot-app"]').onclick = () => {
-        document.querySelectorAll('[data-chat-key]').forEach(item => item.setAttribute('aria-selected', 'false'));
-        document.querySelector('[data-tid="copilot-app"]').setAttribute('aria-pressed', 'true');
+       document.querySelectorAll('[data-chat-key]').forEach(item => item.setAttribute('aria-selected', 'false'));
+         document.querySelector('[data-tid="copilot-app"]').setAttribute('aria-pressed', 'true');
+         document.querySelectorAll('[data-chat-key]').forEach(item => item.remove());
         location.hash = 'copilot'; document.title = 'Copilot';
       };</script>` : '<!doctype html><title>User agent check</title>');
   });
@@ -342,25 +343,101 @@ async function run() {
   await fixtureContents.executeJavaScript(`document.querySelector('[data-chat-key=b]').dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))`);
   await waitFor(() => fixtureTabs.model.tabs.length === 2 && fixtureTabs.model.active.chatKey === 'b');
+  assert.equal(fixture.getTabViewCount(), 1);
   fixtureTabs.select(fixtureTabs.model.tabs[0].id);
   await waitFor(async () => await fixtureContents.executeJavaScript('location.hash') === '#a');
   assert.equal(await fixtureContents.executeJavaScript('window.__bootNonce'), nonce);
   await fixtureContents.executeJavaScript(`document.querySelector('[data-tid="copilot-app"]').dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))`);
   await waitFor(() => fixtureTabs.model.tabs.length === 3 && fixtureTabs.model.active.chatKey === 'app:copilot-app' && fixtureTabs.model.active.title === 'Copilot');
-  await waitFor(async () => await fixtureContents.executeJavaScript('location.hash') === '#copilot');
+  const copilotTab = fixtureTabs.model.active;
+  assert.equal(copilotTab.kind, 'view');
+  assert.equal(fixture.getTabViewCount(), 2);
+  const copilot = fixture.getTeamsWebContents();
+  assert.notEqual(copilot, fixtureContents);
+  await waitFor(async () => !copilot.isLoading() && await copilot.executeJavaScript('location.hash') === '#copilot');
+  assert.equal(await fixtureContents.executeJavaScript('location.hash'), '#a');
+  assert.equal(await fixtureContents.executeJavaScript('document.querySelectorAll("[data-chat-key]").length'), 2);
+  await waitFor(async () => await copilot.executeJavaScript('getComputedStyle(document.getElementById("teams-header")).webkitAppRegion') === 'no-drag');
   fixtureTabs.select(fixtureTabs.model.tabs[0].id);
   await waitFor(async () => await fixtureContents.executeJavaScript('location.hash') === '#a');
-  fixtureTabs.select(fixtureTabs.model.tabs[2].id);
-  await waitFor(async () => await fixtureContents.executeJavaScript('location.hash') === '#copilot');
+  await fixtureContents.executeJavaScript(`document.querySelector('[data-tid="copilot-app"]').dispatchEvent(
+    new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))`);
+  await waitFor(() => fixtureTabs.model.activeId === copilotTab.id);
+  assert.equal(fixtureTabs.model.tabs.length, 3);
+  assert.equal(fixture.getTeamsWebContents(), copilot);
   assert.equal(await fixtureContents.executeJavaScript('window.__bootNonce'), nonce);
   assert.equal(await fixture.webContents.executeJavaScript('document.getElementById("empty")'), null);
   await waitFor(async () => await fixtureContents.executeJavaScript('getComputedStyle(document.getElementById("teams-header")).webkitAppRegion') === 'no-drag');
+  fixture.setSize(1000, 700);
+  for (const view of fixture.contentView.children) assert.deepEqual(view.getBounds(), {
+    x: 0, y: 38, width: fixture.getContentSize()[0], height: Math.max(0, fixture.getContentSize()[1] - 38),
+  });
+  const copilotView = fixture.contentView.children.find(view => view.webContents === copilot);
+  fixtureTabs.command('close', copilotTab.id);
+  await waitFor(() => copilot.isDestroyed());
+  assert.equal(fixture.getTabViewCount(), 1);
+  assert.equal(fixture.contentView.children.includes(copilotView), false);
+  fixtureTabs.command('reopen');
+  const reopened = fixture.getTeamsWebContents();
+  assert.notEqual(reopened, copilot);
+  await waitFor(async () => !reopened.isLoading() && await reopened.executeJavaScript('location.hash') === '#copilot');
+  fixtureTabs.command('close', copilotTab.id);
+  await waitFor(() => reopened.isDestroyed());
+  await fixtureContents.executeJavaScript(`document.querySelector('[data-tid="copilot-app"]').dispatchEvent(
+    new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))`);
+  await waitFor(() => fixtureTabs.model.active.chatKey === 'app:copilot-app');
+  const middleClickApp = fixture.getTeamsWebContents();
+  await waitFor(async () => !middleClickApp.isLoading() && await middleClickApp.executeJavaScript('location.hash') === '#copilot');
+  fixtureTabs.command('close', fixtureTabs.model.activeId);
+  await waitFor(() => middleClickApp.isDestroyed());
+  await fixtureContents.executeJavaScript('document.querySelector("[data-chat-key=b]").click()');
+  await waitFor(async () => await fixtureContents.executeJavaScript('location.hash') === '#b');
+  assert.equal(await fixtureContents.executeJavaScript('window.__bootNonce'), nonce);
+  await fixture.webContents.executeJavaScript('document.querySelector("[data-action=new]").click()');
+  await waitFor(() => fixtureTabs.model.active.kind === 'view');
+  const newContents = fixture.getTeamsWebContents();
+  const newTab = fixtureTabs.model.activeId;
+  assert.equal(fixture.getTabViewCount(), 2);
+  await waitFor(async () => !newContents.isLoading() && await newContents.executeJavaScript('!!document.querySelector("[data-chat-key=b]")'));
+  await newContents.executeJavaScript('document.querySelector("[data-chat-key=b]").click()');
+  await waitFor(() => fixture.getTeamsWebContents() === fixtureContents && fixtureTabs.model.active.kind === 'chat');
+  assert.equal(await fixtureContents.executeJavaScript('location.hash'), '#b');
+  assert.equal(fixture.getTabViewCount(), 2);
+  fixtureTabs.command('close', newTab);
+  await waitFor(() => newContents.isDestroyed());
+  assert.equal(fixture.getTabViewCount(), 1);
   fixtureTabs.open({ chatKey: 'missing', title: 'Missing', url: `${fixtureOrigin}/tabs?fallback` });
   await waitFor(() => fixtureContents.getURL() === `${fixtureOrigin}/tabs?fallback` && !fixtureContents.isLoading());
   assert.notEqual(await fixtureContents.executeJavaScript('window.__bootNonce'), nonce,
     'An unavailable chat can fall back to navigation outside a call');
   fixture.destroy();
+  const saved = { tabs: [
+    { id: 'chat', kind: 'chat', url: `${fixtureOrigin}/tabs`, chatKey: 'a' },
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `view-${i}`, kind: 'view', url: `${fixtureOrigin}/tabs`, chatKey: i === 0 ? 'app:copilot-app' : null })),
+  ], activeId: 'chat' };
+  const restored = createTeamsWindow(false, undefined, { ...options, fixtureOrigin });
+  const restoredTabs = createTabController(restored, { saved, fixtureOrigin });
+  await restored.getPrimaryTeamsWebContents().loadURL(`${fixtureOrigin}/tabs`);
+  restoredTabs.restoreActive();
+  assert.equal(restored.getTabViewCount(), 1, 'Inactive restored views must remain lazy');
+  restoredTabs.select('view-0');
+  assert.equal(restored.getTabViewCount(), 2);
+  const restoredApp = restored.getTeamsWebContents();
+  await waitFor(async () => !restoredApp.isLoading() && await restoredApp.executeJavaScript('location.hash') === '#copilot');
+  restoredTabs.command('close-others', 'chat');
+  await waitFor(() => restoredApp.isDestroyed());
+  assert.equal(restored.getTabViewCount(), 1);
+  restored.destroy();
+  const activeRestored = createTeamsWindow(false, undefined, { ...options, fixtureOrigin });
+  const activeTabs = createTabController(activeRestored, { saved: { ...saved, activeId: 'view-0' }, fixtureOrigin });
+  await activeRestored.getPrimaryTeamsWebContents().loadURL(`${fixtureOrigin}/tabs`);
+  activeTabs.restoreActive();
+  assert.equal(activeRestored.getTabViewCount(), 2, 'The active restored view is created immediately');
+  const activeRestoredContents = activeRestored.getTeamsWebContents();
+  await waitFor(async () => !activeRestoredContents.isLoading() && await activeRestoredContents.executeJavaScript('location.hash') === '#copilot');
+  activeRestored.destroy();
+  await waitFor(() => activeRestoredContents.isDestroyed());
   const originalNotificationShow = Notification.prototype.show;
   const originalNotificationSupported = Notification.isSupported;
   const originalNotificationError = dialog.showErrorBox;

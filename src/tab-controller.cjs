@@ -1,7 +1,7 @@
 const { app, ipcMain, Menu } = require('electron');
 const { pathToFileURL } = require('node:url');
 const { join } = require('node:path');
-const { isTeamsURL, fixtureOrigin } = require('./policy.cjs');
+const { TEAMS_URL, isTeamsURL, fixtureOrigin } = require('./policy.cjs');
 const { VirtualTabs } = require('./virtual-tabs.cjs');
 
 const shellURL = pathToFileURL(join(__dirname, 'ui', 'tabbar.html')).href;
@@ -13,9 +13,10 @@ function installIPC() {
   installed = true;
   const shell = event => [...controllers].find(c => !c.window.isDestroyed() && c.window.webContents === event.sender &&
     event.senderFrame && event.senderFrame === event.sender.mainFrame && event.senderFrame.url === shellURL);
-  const teams = event => [...controllers].find(c => !c.window.isDestroyed() && !c.contents.isDestroyed() && c.contents === event.sender &&
+  const teamsAny = event => [...controllers].find(c => !c.window.isDestroyed() && !event.sender.isDestroyed() && c.window.getAllTeamsWebContents().includes(event.sender) &&
     event.senderFrame && event.senderFrame === event.sender.mainFrame && (isTeamsURL(event.senderFrame.url) ||
       (c.fixture && fixtureOrigin(event.senderFrame.url) === c.fixture)));
+  const teams = event => { const c = teamsAny(event); return c?.window.getTeamsWebContents() === event.sender ? c : null; };
   ipcMain.on('tabbar:ready', event => shell(event)?.publish());
   ipcMain.on('tabbar:action', (event, action, id) => shell(event)?.command(action, id));
   ipcMain.on('tabs:gesture-start', event => {
@@ -28,12 +29,19 @@ function installIPC() {
       if (tab) Object.assign(tab, c.gesture.tab);
     }
     c.gesture = null;
-    c.open(data, true);
+    c.open({ ...data, kind: 'chat' }, true);
+  });
+  ipcMain.on('tabs:open-app', (event, data) => {
+    const c = teams(event);
+    if (!c || !data || typeof data.chatKey !== 'string' || !data.chatKey.startsWith('app:') || data.chatKey.length > 512) return;
+    c.open({ ...data, kind: 'view', url: c.homeURL() }, true);
   });
   ipcMain.on('tabs:page-state', (event, state) => {
     const c = teams(event); if (!c || !state || typeof state !== 'object' || c.pending) return;
     // Never persist an arbitrary URL supplied by a page or a stale navigation.
-    c.model.update({ title: state.title, chatKey: state.chatKey, url: event.sender.getURL() });
+    const appTab = c.model.active.kind === 'view' && c.model.active.chatKey?.startsWith('app:');
+    c.model.update({ ...(appTab && state.chatKey !== c.model.active.chatKey ? {} : { title: state.title }),
+      ...(appTab ? {} : { chatKey: state.chatKey }), url: event.sender.getURL() });
     if (Array.isArray(state.unread)) for (const entry of state.unread.slice(0, 100)) {
       const tab = c.model.tabs.find(t => t.id === entry?.id);
       if (tab && typeof entry.unread === 'boolean') tab.unread = entry.unread;
@@ -44,22 +52,21 @@ function installIPC() {
     const c = teams(event); if (!c || !c.pending || c.pending.id !== id) return;
     if (ok !== true) {
       const previous = c.pending.previous;
-      if (!c.model.tabs.some(tab => tab.id === previous)) {
-        const index = c.model.closedStack.findLastIndex(tab => tab.id === previous);
-        if (index >= 0) { c.model.tabs.push(c.model.closedStack.splice(index, 1)[0]); c.model.sort(); }
+      if (c.model.tabs.some(tab => tab.id === previous)) {
+        c.model.select(previous);
+        c.window.showTabView(c.model.active, c.model.active.url);
       }
-      c.model.select(previous);
     }
     c.pending = null; c.publish();
   });
   ipcMain.on('tabs:hint', (event, hint) => {
-    const c = teams(event); if (c && typeof hint === 'string') c.hint(hint.slice(0, 200));
+    const c = teamsAny(event); if (c && typeof hint === 'string') c.hint(hint.slice(0, 200));
   });
 }
 
 function createTabController(window, { saved, onChange = () => {}, fixtureOrigin: fixtureOption } = {}) {
   installIPC();
-  const contents = window.getTeamsWebContents();
+  const contents = window.getPrimaryTeamsWebContents();
   const fixture = fixtureOrigin(fixtureOption);
   const model = new VirtualTabs(saved, { allowURL: url => !!fixture && fixtureOrigin(url) === fixture });
   const c = { window, contents, model, fixture, pending: null, gesture: null };
@@ -69,13 +76,21 @@ function createTabController(window, { saved, onChange = () => {}, fixtureOrigin
     if (window.isDestroyed()) return;
     const state = { tabs: model.tabs.map(t => ({ ...t })), activeId: model.activeId };
     window.webContents.send('tabbar:state', state);
-    if (!contents.isDestroyed()) contents.send('tabs:observe', state.tabs);
+    for (const target of window.getAllTeamsWebContents()) target.send('tabs:observe', state.tabs, target === contents ? 'chat' : 'view');
     const value = JSON.stringify(model.serialize());
     if (value !== serialized) { serialized = value; onChange(model.serialize()); }
   };
   c.hint = message => { if (!window.isDestroyed()) window.webContents.send('tabbar:hint', message); };
+  c.homeURL = () => {
+    const current = contents.getURL();
+    if (fixture && fixtureOrigin(current) === fixture) { const url = new URL(current); url.hash = ''; return url.href; }
+    return TEAMS_URL;
+  };
   c.activate = (tab, previous) => {
     if (!tab || contents.isDestroyed()) return;
+    c.pending = null;
+    window.showTabView(tab, tab.url || c.homeURL());
+    if (tab.kind === 'view') { c.publish(); return; }
     c.pending = { id: tab.id, previous };
     contents.send('tabs:activate-chat', { ...tab });
     // Auth pages do not run the Teams integration. Do not navigate away from sign-in.
@@ -88,27 +103,27 @@ function createTabController(window, { saved, onChange = () => {}, fixtureOrigin
     const tab = model.tabs.find(t => t.id === id);
     const previous = model.activeId;
     switch (action) {
-      case 'new': c.open({}); return;
+      case 'new': c.open({ kind: 'view', url: c.homeURL() }); return;
       case 'select': c.select(id); return;
-      case 'close': if (model.close(id || previous)) { if (previous !== model.activeId) c.activate(model.active, previous); else c.publish(); } return;
+      case 'close': { const closed = id || previous; if (model.close(closed)) { window.removeTabView(closed); if (previous !== model.activeId) c.activate(model.active, previous); else c.publish(); } return; }
       case 'close-window-or-tab':
         if (model.tabs.length === 1) window.close();
         else c.command('close', previous);
         return;
       case 'pin': if (tab) { model.pin(id, !tab.pinned); c.publish(); } return;
       case 'duplicate': if (tab) c.open({ ...tab, pinned: false }); return;
-      case 'force-close': if (model.close(id, true)) { if (previous !== model.activeId) c.activate(model.active, previous); else c.publish(); } return;
+      case 'force-close': if (model.close(id, true)) { window.removeTabView(id); if (previous !== model.activeId) c.activate(model.active, previous); else c.publish(); } return;
       case 'close-others':
         if (!tab) return;
-        for (const other of [...model.tabs]) if (other.id !== id && !other.pinned) model.close(other.id);
+        for (const other of [...model.tabs]) if (other.id !== id && !other.pinned && model.close(other.id)) window.removeTabView(other.id);
         model.select(id);
         if (previous !== id) c.activate(model.active, previous); else c.publish();
         return;
       case 'reopen': { const reopened = model.reopen(); if (reopened) c.activate(reopened, previous); return; }
-      case 'back': if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack(); return;
-      case 'forward': if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward(); return;
-      case 'reload': contents.reload(); return;
-      case 'hard-reload': contents.reloadIgnoringCache(); return;
+      case 'back': { const active = window.getTeamsWebContents(); if (active.navigationHistory.canGoBack()) active.navigationHistory.goBack(); return; }
+      case 'forward': { const active = window.getTeamsWebContents(); if (active.navigationHistory.canGoForward()) active.navigationHistory.goForward(); return; }
+      case 'reload': window.getTeamsWebContents().reload(); return;
+      case 'hard-reload': window.getTeamsWebContents().reloadIgnoringCache(); return;
       case 'context':
         if (!tab) return;
         Menu.buildFromTemplate([
@@ -141,8 +156,13 @@ function createTabController(window, { saved, onChange = () => {}, fixtureOrigin
   };
   // Cmd+Q is already guarded on the Teams view by configureWebContents.
   window.webContents.on('before-input-event', keyHandler);
-  contents.on('before-input-event', (event, input) => { if (input.key.toLowerCase() !== 'q') keyHandler(event, input); });
-  contents.on('did-finish-load', () => { c.pending = null; c.publish(); });
+  const attach = target => {
+    target.on('before-input-event', (event, input) => { if (input.key.toLowerCase() !== 'q') keyHandler(event, input); });
+    target.on('did-finish-load', () => { if (target === contents && model.active.kind === 'chat') c.pending = null; c.publish(); });
+  };
+  attach(contents);
+  window.on('teams-view-created', attach);
+  c.restoreActive = () => { if (model.active.kind === 'view') c.activate(model.active, null); };
   window.once('closed', () => controllers.delete(c));
   window.tabController = c;
   return c;

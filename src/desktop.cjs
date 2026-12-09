@@ -97,7 +97,7 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
   handle('desktop:diagnostics', () => {
     const titles = new Map();
     for (const window of BrowserWindow.getAllWindows()) {
-      for (const contents of [window.webContents, window.getTeamsWebContents?.()].filter(Boolean)) {
+      for (const contents of [window.webContents, ...(window.getAllTeamsWebContents?.() || [])].filter(contents => contents && !contents.isDestroyed())) {
         const pid = contents.getOSProcessId();
         const names = titles.get(pid) || [];
         names.push(window.getTitle());
