@@ -27,5 +27,5 @@ window.tabbar.onState(state => {
 window.tabbar.onHint(message => { const hint = document.getElementById('hint'); hint.textContent = message; hint.hidden = false; clearTimeout(hintTimer); hintTimer = setTimeout(() => { hint.hidden = true; }, 3000); });
 window.tabbar.onQuitWarning(visible => { document.getElementById('quit').hidden = !visible; });
 document.querySelectorAll('[data-action]').forEach(button => button.addEventListener('click', () => window.tabbar.action(button.dataset.action)));
-document.getElementById('bar').addEventListener('dblclick', event => { if (event.target.id === 'bar' || event.target.id === 'tabs' || event.target.id === 'empty') window.tabbar.action('new'); });
+document.getElementById('bar').addEventListener('dblclick', event => { if (event.target.id === 'bar' || event.target.id === 'tabs' || event.target.id === 'drag') window.tabbar.action('new'); });
 window.tabbar.ready();

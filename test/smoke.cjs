@@ -44,12 +44,18 @@ async function run() {
     requestUserAgents.push(request.headers['user-agent']);
     response.writeHead(200, { 'content-type': 'text/html' });
     response.end(request.url.startsWith('/tabs') ? `<!doctype html><title>Fixture</title>
+      <div data-tid="app-bar-wrapper"><button data-tid="copilot-app" aria-label="Copilot, 2 unread">Copilot</button></div>
       <div data-tid="chat-list-item" role="treeitem" data-chat-key="a" data-title="Alpha"><a href="#a">Alpha</a></div>
       <div data-tid="chat-list-item" role="treeitem" data-chat-key="b" data-title="Beta"><a href="#b">Beta</a></div>
       <script>window.__bootNonce = Math.random(); document.querySelectorAll('[data-chat-key]').forEach(row => row.onclick = event => {
         event.preventDefault(); document.querySelectorAll('[data-chat-key]').forEach(item => item.setAttribute('aria-selected', String(item === row)));
+        document.querySelectorAll('[data-tid="app-bar-wrapper"] button').forEach(btn => btn.removeAttribute('aria-pressed'));
         location.hash = row.dataset.chatKey; document.title = row.dataset.title;
-      });</script>` : '<!doctype html><title>User agent check</title>');
+      }); document.querySelector('[data-tid="copilot-app"]').onclick = () => {
+        document.querySelectorAll('[data-chat-key]').forEach(item => item.setAttribute('aria-selected', 'false'));
+        document.querySelector('[data-tid="copilot-app"]').setAttribute('aria-pressed', 'true');
+        location.hash = 'copilot'; document.title = 'Copilot';
+      };</script>` : '<!doctype html><title>User agent check</title>');
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const testServerURL = `http://127.0.0.1:${server.address().port}/`;
@@ -338,6 +344,16 @@ async function run() {
   fixtureTabs.select(fixtureTabs.model.tabs[0].id);
   await waitFor(async () => await fixtureContents.executeJavaScript('location.hash') === '#a');
   assert.equal(await fixtureContents.executeJavaScript('window.__bootNonce'), nonce);
+  await fixtureContents.executeJavaScript(`document.querySelector('[data-tid="copilot-app"]').dispatchEvent(
+    new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))`);
+  await waitFor(() => fixtureTabs.model.tabs.length === 3 && fixtureTabs.model.active.chatKey === 'app:copilot-app' && fixtureTabs.model.active.title === 'Copilot');
+  await waitFor(async () => await fixtureContents.executeJavaScript('location.hash') === '#copilot');
+  fixtureTabs.select(fixtureTabs.model.tabs[0].id);
+  await waitFor(async () => await fixtureContents.executeJavaScript('location.hash') === '#a');
+  fixtureTabs.select(fixtureTabs.model.tabs[2].id);
+  await waitFor(async () => await fixtureContents.executeJavaScript('location.hash') === '#copilot');
+  assert.equal(await fixtureContents.executeJavaScript('window.__bootNonce'), nonce);
+  assert.equal(await fixture.webContents.executeJavaScript('document.getElementById("empty")'), null);
   fixtureTabs.open({ chatKey: 'missing', title: 'Missing', url: `${fixtureOrigin}/tabs?fallback` });
   await waitFor(() => fixtureContents.getURL() === `${fixtureOrigin}/tabs?fallback` && !fixtureContents.isLoading());
   assert.notEqual(await fixtureContents.executeJavaScript('window.__bootNonce'), nonce,

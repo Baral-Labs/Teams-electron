@@ -167,7 +167,7 @@ async function run() {
   controller.command('close-others', sarah.id);
   await waitFor(async () => controller.model.tabs.length === 1 && await contents.executeJavaScript('location.hash') === '#sarah');
   assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce);
-  await main.webContents.executeJavaScript(`document.getElementById('empty').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  await main.webContents.executeJavaScript(`document.getElementById('drag').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
   await waitFor(() => controller.model.tabs.length === 2);
   controller.command('close', controller.model.activeId);
   await waitFor(() => controller.model.tabs.length === 1);

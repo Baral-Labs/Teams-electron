@@ -57,9 +57,17 @@ if (process.isMainFrame) {
   // This bridge is private to the isolated preload; remote pages never receive IPC access.
   const rows = '[data-tid="chat-list-item"], [role="treeitem"], [data-tid*="channel-list-item"], [data-tid*="channel-list"] [role="listitem"], [data-tid*="chat-list"] [role="listitem"]';
   const selected = '[data-tid="chat-list-item"][aria-selected="true"], [role="treeitem"][aria-selected="true"], [data-tid*="channel-list"] [aria-selected="true"], [data-tid*="chat-list"] [aria-selected="true"]';
+  const appButtons = '[data-tid="app-bar-wrapper"] button, [data-tid="app-bar-wrapper"] [role="button"], [data-tid="app-bar-wrapper"] a';
+  const selectedApp = '[data-tid="app-bar-wrapper"] [aria-selected="true"], [data-tid="app-bar-wrapper"] [aria-pressed="true"], [data-tid="app-bar-wrapper"] [aria-current]';
   const inCall = () => {
     const el = document.getElementById('hangup-button');
     return !!(el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+  };
+  const cleanLabel = value => (value || '').trim().replace(/\s+/g, ' ').replace(/,\s*\d+\s+unread\b.*$/i, '').replace(/\s*\([^)]*(?:ctrl|cmd|alt|shift)[^)]*\)\s*$/i, '').trim();
+  const appInfo = button => {
+    const appId = button.getAttribute('data-tid') || button.id || cleanLabel(button.getAttribute('aria-label') || button.textContent);
+    const title = cleanLabel(button.getAttribute('aria-label') || button.getAttribute('title') || button.textContent) || 'Teams';
+    return { title, chatKey: appId ? `app:${appId}` : null, url: null };
   };
   const rowInfo = row => {
     const link = row.matches('a[href]') ? row : row.querySelector('a[href]');
@@ -80,7 +88,14 @@ if (process.isMainFrame) {
   const unread = row => /\bunread\b/i.test(row.getAttribute('aria-label') || '') ||
     !!row.querySelector('[data-tid*="unread"], [class*="unread" i], [class*="bold" i]') || /unread/i.test(row.className || '');
   const allRows = () => [...document.querySelectorAll(rows)];
+  const allApps = () => [...document.querySelectorAll(appButtons)];
   const matchRow = tab => {
+    if (tab.chatKey && tab.chatKey.startsWith('app:')) {
+      const appId = tab.chatKey.slice(4);
+      const apps = allApps();
+      return apps.find(el => el.getAttribute('data-tid') === appId || el.id === appId || appInfo(el).chatKey === tab.chatKey) ||
+        (tab.title && apps.find(el => appInfo(el).title.toLowerCase() === tab.title.toLowerCase())) || null;
+    }
     const candidates = allRows();
     return (tab.chatKey && candidates.find(row => rowInfo(row).chatKey === tab.chatKey || row.getAttribute('data-tid') === tab.chatKey)) ||
       (tab.url && candidates.find(row => (row.matches('a[href]') || row.querySelector('a[href]')) && rowInfo(row).url === tab.url)) ||
@@ -92,10 +107,11 @@ if (process.isMainFrame) {
   const report = () => {
     if (!isTabPage()) return;
     const row = document.querySelector(selected);
+    const appEl = !row ? document.querySelector(selectedApp)?.closest(appButtons) : null;
     const header = document.querySelector('[data-tid="chat-title"], [data-tid="channel-header-title"]');
-    const info = row ? rowInfo(row) : { chatKey: null };
+    const info = row ? rowInfo(row) : (appEl ? appInfo(appEl) : { chatKey: null });
     const state = {
-      title: header?.textContent?.trim() || (row && info.title) || document.title,
+      title: header?.textContent?.trim() || (row && info.title) || (appEl && info.title) || document.title,
       url: location.href, chatKey: info.chatKey,
       unread: observedTabs.flatMap(tab => { const match = matchRow(tab); return match ? [{ id: tab.id, unread: !!unread(match) }] : []; }),
     };
@@ -115,8 +131,19 @@ if (process.isMainFrame) {
     const control = event.target.closest('button, [role="button"], [role="menu"], [data-tid*="more" i]');
     return control && control !== row && row.contains(control) ? null : row;
   };
+  const appForEvent = event => {
+    if (!(event.target instanceof Element)) return null;
+    return event.target.closest(appButtons);
+  };
   document.addEventListener('click', event => {
     if (!isTabPage()) return;
+    const appBtn = appForEvent(event);
+    if (appBtn && event.metaKey && !inCall()) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      ipcRenderer.send('tabs:open-chat', appInfo(appBtn));
+      schedule();
+      return;
+    }
     const row = rowForEvent(event);
     if (!row) return;
     if (event.metaKey) {
@@ -134,6 +161,12 @@ if (process.isMainFrame) {
   }, true);
   document.addEventListener('auxclick', event => {
     if (!isTabPage() || event.button !== 1) return;
+    const appBtn = appForEvent(event);
+    if (appBtn && !inCall()) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      ipcRenderer.send('tabs:open-chat', appInfo(appBtn));
+      return;
+    }
     const row = rowForEvent(event);
     if (!row) return;
     event.preventDefault(); event.stopImmediatePropagation();
