@@ -103,7 +103,7 @@ function createTabController(window, { saved, onChange = () => {}, fixtureOrigin
     const tab = model.tabs.find(t => t.id === id);
     const previous = model.activeId;
     switch (action) {
-      case 'new': c.open({ kind: 'view', url: c.homeURL() }); return;
+      case 'new': c.open({ kind: 'chat' }); return;
       case 'select': c.select(id); return;
       case 'close': { const closed = id || previous; if (model.close(closed)) { window.removeTabView(closed); if (previous !== model.activeId) c.activate(model.active, previous); else c.publish(); } return; }
       case 'close-window-or-tab':

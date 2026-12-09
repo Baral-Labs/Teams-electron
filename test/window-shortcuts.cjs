@@ -163,10 +163,9 @@ async function run() {
   }
   press('T', ['meta']);
   await waitFor(() => controller.model.tabs.length === 4);
-  assert.equal(main.getTabViewCount(), 2);
-  assert.equal(controller.model.active.kind, 'view');
+  assert.equal(main.getTabViewCount(), 1, 'Cmd+T must reuse the primary chat view');
+  assert.equal(controller.model.active.kind, 'chat');
   const newId = controller.model.activeId;
-  const newViewContents = main.getTeamsWebContents();
   await main.webContents.executeJavaScript(`window.tabbar.action('pin', '${newId}')`);
   await waitFor(() => controller.model.tabs[0].id === newId && controller.model.active.pinned);
   press('W', ['meta']);
@@ -176,11 +175,10 @@ async function run() {
   await waitFor(() => !controller.model.active.pinned);
   press('W', ['meta']);
   await waitFor(() => controller.model.tabs.length === 3);
-  await waitFor(() => newViewContents.isDestroyed());
   assert.equal(main.getTabViewCount(), 1);
   press('T', ['meta', 'shift']);
   await waitFor(() => controller.model.tabs.length === 4 && controller.model.activeId === newId);
-  assert.notEqual(main.getTeamsWebContents(), newViewContents);
+  assert.equal(main.getTabViewCount(), 1);
   assert.equal(loadSettings(profile).tabs.tabs.length, 4);
   const previous = controller.model.activeId;
   const absent = controller.model.open({ title: 'Absent', chatKey: 'absent', url: 'https://teams.cloud.microsoft/missing' });
@@ -198,7 +196,7 @@ async function run() {
   assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce);
   await main.webContents.executeJavaScript(`document.getElementById('drag').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
   await waitFor(() => controller.model.tabs.length === 2);
-  assert.equal(main.getTabViewCount(), 2);
+  assert.equal(main.getTabViewCount(), 1);
   controller.command('close', controller.model.activeId);
   await waitFor(() => controller.model.tabs.length === 1);
   const teamsMenu = Menu.getApplicationMenu().items.find((item) =>
@@ -413,7 +411,7 @@ async function run() {
     systemPreferences.askForMediaAccess = originalAsk;
   }
 
-  controller.command('new');
+  controller.open({ kind: 'view', chatKey: 'app:copilot-app', title: 'Copilot', url: controller.homeURL() });
   const meetingTab = controller.model.activeId;
   const meetingView = main.getTeamsWebContents();
   await waitFor(async () => !meetingView.isLoading() && await meetingView.executeJavaScript('!!document.querySelector("[data-tid=app-bar-wrapper]")'));
@@ -442,7 +440,7 @@ async function run() {
   closeChoice = 1;
   const secondaryPrimary = secondary.getPrimaryTeamsWebContents();
   const secondaryChatId = secondary.tabController.model.activeId;
-  secondary.tabController.command('new');
+  secondary.tabController.open({ kind: 'view', chatKey: 'app:copilot-app', title: 'Copilot', url: secondary.tabController.homeURL() });
   const secondaryTabId = secondary.tabController.model.activeId;
   const secondaryView = secondary.getTeamsWebContents();
   await waitFor(() => !secondaryView.isLoading());
