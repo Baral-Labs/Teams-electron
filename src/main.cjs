@@ -1,16 +1,17 @@
 const {
-  app, BrowserWindow, dialog, Menu, Notification, screen, session, shell, systemPreferences,
+  app, BrowserWindow, WebContentsView, dialog, Menu, Notification, screen, session, shell, systemPreferences,
 } = require('electron');
 const { mkdirSync } = require('node:fs');
 const { join } = require('node:path');
 const {
-  TEAMS_URL, classifyURL, isTeamsURL, browserUserAgent,
+  TEAMS_URL, classifyURL, isTeamsURL, browserUserAgent, fixtureOrigin,
 } = require('./policy.cjs');
 const { loadSettings, saveSettings, resetDamagedSettings } = require('./settings.cjs');
 const { configureMeetingWindows } = require('./meeting-windows.cjs');
 const { configurePopups } = require('./popups.cjs');
 const { fitBounds } = require('./window-state.cjs');
 const { configureDesktop } = require('./desktop.cjs');
+const { createTabController } = require('./tab-controller.cjs');
 
 const PARTITION = 'persist:teams';
 const WEB_PREFERENCES = {
@@ -28,6 +29,8 @@ const reportedBlockedProtocols = new Set();
 let nextWindowNumber = 1;
 let testNotification = null;
 let mediaPermissionQueue = Promise.resolve();
+let creatingShell = false;
+const isCreatingShell = () => creatingShell;
 const pendingMediaPermissions = new Map();
 
 function reportError(title, error) {
@@ -63,8 +66,10 @@ function configureWebContents(contents, options = {}) {
   });
   const launch = options.openExternal || openExternal;
   const blocked = options.onBlocked || reportBlockedLink;
+  const fixture = fixtureOrigin(options.fixtureOrigin);
   const route = (event) => {
     if (!event.isMainFrame) return;
+    if (fixture && fixtureOrigin(event.url) === fixture) return;
     const action = classifyURL(event.url);
     if (action === 'internal') return;
     event.preventDefault();
@@ -170,14 +175,16 @@ function configureSession(teamsSession, notificationsEnabled = () => true) {
   });
 }
 
-function createTeamsWindow(show = true, state) {
+function createTeamsWindow(show = true, state, options = {}) {
   const number = nextWindowNumber++;
   const primary = screen.getPrimaryDisplay();
   const bounds = fitBounds(state?.bounds, [
     primary.workArea,
     ...screen.getAllDisplays().filter(display => display.id !== primary.id).map(display => display.workArea),
   ]);
-  const window = new BrowserWindow({
+  creatingShell = true;
+  let window;
+  try { window = new BrowserWindow({
     title: `Teams - Window ${number}`,
     show,
     ...bounds,
@@ -185,13 +192,37 @@ function createTeamsWindow(show = true, state) {
     minHeight: Math.min(600, bounds.height),
     alwaysOnTop: state?.alwaysOnTop || false,
     backgroundColor: '#1f1f1f',
-    webPreferences: { ...WEB_PREFERENCES },
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 12, y: 12 } } : {}),
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true,
+      preload: join(__dirname, 'tabbar-preload.cjs') },
+  }); } finally { creatingShell = false; }
+  const fixture = fixtureOrigin(options.fixtureOrigin);
+  const view = new WebContentsView({ webPreferences: { ...WEB_PREFERENCES,
+    ...(fixture ? { additionalArguments: [`--teams-tab-fixture=${fixture}`] } : {}) } });
+  const teamsContents = view.webContents;
+  window.contentView.addChildView(view);
+  window.getTeamsWebContents = () => teamsContents;
+  const resizeView = () => {
+    if (window.isDestroyed()) return;
+    const [width, height] = window.getContentSize();
+    view.setBounds({ x: 0, y: 38, width, height: Math.max(0, height - 38) });
+  };
+  resizeView();
+  window.on('resize', resizeView);
+  window.once('closed', () => { if (!teamsContents.isDestroyed()) teamsContents.close(); });
+  configureWebContents(teamsContents, options);
+  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  let shellClosing = false;
+  window.on('close', () => { shellClosing = true; });
+  window.loadFile(join(__dirname, 'ui', 'tabbar.html')).catch(error => {
+    if (!window.isDestroyed() && !shellClosing && error.code !== 'ERR_ABORTED') reportError('Could not load tab bar', error);
   });
   window.on('page-title-updated', (event) => {
     event.preventDefault();
   });
   if (state?.maximized) window.once('ready-to-show', () => window.maximize());
-  window.webContents.on('render-process-gone', (_event, details) => {
+  teamsContents.on('render-process-gone', (_event, details) => {
     reportError('Teams stopped responding', new Error(
       `The Teams renderer exited (${details.reason}). Reload this window to try again.`,
     ));
@@ -257,9 +288,10 @@ function start() {
   };
   const trackTeamsWindow = (window, key, primary = false) => {
     teamsWindows.add(window);
+    const contents = window.getTeamsWebContents?.() || window.webContents;
     let zoom = settings.windows[key]?.zoom || 1;
-    window.webContents.setZoomMode('isolated');
-    window.webContents.setZoomFactor(zoom);
+    contents.setZoomMode('isolated');
+    contents.setZoomFactor(zoom);
     const remember = () => {
       if (!key || Number(key) > 99 || window.isDestroyed()) return;
       pendingWindows[key] = {
@@ -269,27 +301,37 @@ function start() {
       clearTimeout(layoutTimer);
       layoutTimer = setTimeout(flushLayout, 400);
     };
-    window.webContents.on('did-finish-load', () => {
-      window.webContents.setZoomMode('isolated');
-      window.webContents.setZoomFactor(zoom);
+    contents.on('did-finish-load', () => {
+      contents.setZoomMode('isolated');
+      contents.setZoomFactor(zoom);
     });
     for (const event of ['move', 'resize', 'maximize', 'unmaximize', 'always-on-top-changed']) {
       window.on(event, remember);
     }
     const rememberZoom = () => {
       if (window.isDestroyed()) return;
-      zoom = Math.max(0.5, Math.min(3, window.webContents.getZoomFactor()));
+      zoom = Math.max(0.5, Math.min(3, contents.getZoomFactor()));
       remember();
     };
-    window.webContents.on('zoom-changed', () => setImmediate(rememberZoom));
+    contents.on('zoom-changed', () => setImmediate(rememberZoom));
+    let closingView = false;
     window.on('close', (event) => {
       remember();
       flushLayout();
-      if (quitting) return;
+      if (closingView || contents.isDestroyed()) return;
+      if (quitting) {
+        if (window.getTeamsWebContents) {
+          event.preventDefault(); closingView = true;
+          window.once('closed', () => app.quit());
+          contents.once('destroyed', () => { if (!window.isDestroyed()) window.close(); });
+          contents.close({ waitForBeforeUnload: true });
+        }
+        return;
+      }
       if (primary) {
         event.preventDefault();
         window.hide();
-      } else if (settings.confirmClose && (key || isTeamsURL(window.webContents.getURL())) &&
+      } else if (settings.confirmClose && (key || isTeamsURL(contents.getURL())) &&
           dialog.showMessageBoxSync(window, {
         type: 'question', title: 'Close Teams Window?',
         message: 'Close this Teams window?',
@@ -297,6 +339,10 @@ function start() {
         buttons: ['Cancel', 'Close Window'], defaultId: 0, cancelId: 0, noLink: true,
       }) !== 1) {
         event.preventDefault();
+      } else if (window.getTeamsWebContents) {
+        event.preventDefault();
+        contents.once('destroyed', () => { if (!window.isDestroyed()) { closingView = true; window.close(); } });
+        contents.close({ waitForBeforeUnload: true });
       }
     });
     window.once('closed', () => {
@@ -321,6 +367,7 @@ function start() {
       quitWarning.window.setTitle(quitWarning.previousTitle);
     }
     quitWarning = null;
+    for (const window of teamsWindows) if (!window.isDestroyed() && window.tabController) window.webContents.send('tabbar:quit-warning', false);
     if (quitNotice && !quitNotice.isDestroyed()) quitNotice.destroy();
     quitNotice = null;
   };
@@ -332,6 +379,7 @@ function start() {
   };
   app.on('second-instance', focusMain);
   app.on('before-quit', (event) => {
+    if (quitting) return;
     if (!mainWindow || mainWindow.isDestroyed()) {
       quitting = true;
       return;
@@ -352,8 +400,8 @@ function start() {
     quitWarning = { window: warningWindow, previousTitle, text: warning };
     warningWindow.setTitle(warning);
     if (warningWindow.isMinimized()) warningWindow.restore();
-    warningWindow.show();
-    warningWindow.focus();
+    if (!warningWindow.isVisible()) warningWindow.showInactive();
+    if (warningWindow.tabController) warningWindow.webContents.send('tabbar:quit-warning', true);
     shell.beep();
     const { x, y, width, height } = warningWindow.getBounds();
     const notice = new BrowserWindow({
@@ -372,6 +420,7 @@ function start() {
     quitTimer = setTimeout(clearQuitWarning, 3000);
   });
   app.on('browser-window-created', (_event, window) => {
+    if (isCreatingShell()) return;
     configureWebContents(window.webContents, {
       allowUnload: () => quitting,
       onPopupCreated: popup => rememberWindow.set(popup, trackTeamsWindow(popup)),
@@ -395,13 +444,21 @@ function start() {
     }
     configureSession(session.fromPartition(PARTITION), () => settings.notificationsEnabled);
     const loadTeams = (window) => {
-      window.loadURL(TEAMS_URL).catch((error) => {
+      const contents = window.getTeamsWebContents?.() || window.webContents;
+      contents.loadURL(window.tabController?.model.active.url || TEAMS_URL).catch((error) => {
         if (error.code !== 'ERR_ABORTED') reportError('Could not load Teams', error);
       });
     };
     const openTeamsWindow = () => {
       const key = String(nextWindowNumber);
-      const window = createTeamsWindow(true, settings.windows[key]);
+      const window = createTeamsWindow(true, settings.windows[key], {
+        allowUnload: () => quitting,
+        onPopupCreated: popup => rememberWindow.set(popup, trackTeamsWindow(popup)),
+      });
+      createTabController(window, { saved: key === '1' ? settings.tabs : null,
+        onChange: key === '1' ? tabs => {
+          try { persistSettings({ tabs }); } catch (error) { console.error('Could not remember tabs', error); }
+        } : undefined });
       rememberWindow.set(window, trackTeamsWindow(window, key, mainWindow === null));
       loadTeams(window);
       return window;
@@ -409,6 +466,7 @@ function start() {
     const meetingWindows = configureMeetingWindows({
       openWindow: openTeamsWindow,
       reportError,
+      findWindow: contents => [...teamsWindows].find(window => (window.getTeamsWebContents?.() || window.webContents) === contents),
       onChange: () => {
         const item = Menu.getApplicationMenu()?.getMenuItemById('return-to-meeting');
         if (item) item.enabled = meetingWindows.hasMeeting();
@@ -426,8 +484,16 @@ function start() {
     const changeZoom = (factor) => {
       const window = BrowserWindow.getFocusedWindow();
       if (!window || !teamsWindows.has(window)) return;
-      window.webContents.setZoomFactor(Math.max(0.5, Math.min(3, factor(window.webContents.getZoomFactor()))));
+      const contents = window.getTeamsWebContents?.() || window.webContents;
+      contents.setZoomFactor(Math.max(0.5, Math.min(3, factor(contents.getZoomFactor()))));
       rememberWindow.get(window)?.();
+    };
+    const tabCommand = action => {
+      const window = BrowserWindow.getFocusedWindow();
+      if (window?.tabController) window.tabController.command(action);
+      else if (action === 'close-window-or-tab') window?.close();
+      else if (action === 'reload') window?.webContents.reload();
+      else if (action === 'hard-reload') window?.webContents.reloadIgnoringCache();
     };
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { label: 'Autonomique Teams Wrapper', submenu: [
@@ -439,7 +505,8 @@ function start() {
       ] },
       { role: 'editMenu' },
       { label: 'View', submenu: [
-        { role: 'reload' }, { role: 'forceReload' },
+        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => tabCommand('reload') },
+        { label: 'Hard Reload', accelerator: 'CmdOrCtrl+Shift+R', click: () => tabCommand('hard-reload') },
         { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: () => changeZoom(() => 1) },
         { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', click: () => changeZoom(zoom => zoom * 1.2) },
         { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => changeZoom(zoom => zoom / 1.2) },
@@ -454,12 +521,23 @@ function start() {
           enabled: false,
           click: meetingWindows.focusMeeting,
         },
-        { role: 'close' },
+        { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: () => tabCommand('new') },
+        { label: 'Close Tab or Window', accelerator: 'CmdOrCtrl+W', click: () => tabCommand('close-window-or-tab') },
+        { label: 'Reopen Closed Tab', accelerator: 'CmdOrCtrl+Shift+T', click: () => tabCommand('reopen') },
+        { label: 'Previous Tab', accelerator: 'CmdOrCtrl+Shift+[', click: () => tabCommand('previous') },
+        { label: 'Next Tab', accelerator: 'CmdOrCtrl+Shift+]', click: () => tabCommand('next') },
+        { label: 'Back', accelerator: 'CmdOrCtrl+[', click: () => tabCommand('back') },
+        { label: 'Forward', accelerator: 'CmdOrCtrl+]', click: () => tabCommand('forward') },
+        ...Array.from({ length: 9 }, (_, i) => ({ label: i === 8 ? 'Last Tab' : `Tab ${i + 1}`,
+          accelerator: `CmdOrCtrl+${i + 1}`, click: () => tabCommand(`jump-${i + 1}`) })),
         { label: 'Go to Teams Home', click: () => {
           const focused = BrowserWindow.getFocusedWindow();
-          loadTeams(teamsWindows.has(focused) ? focused : mainWindow);
+          const target = teamsWindows.has(focused) ? focused : mainWindow;
+          (target.getTeamsWebContents?.() || target.webContents).loadURL(TEAMS_URL).catch(error => {
+            if (error.code !== 'ERR_ABORTED') reportError('Could not load Teams', error);
+          });
         } },
-        { label: 'Show Teams', accelerator: 'CmdOrCtrl+Shift+T', click: focusMain },
+        { label: 'Show Teams', click: focusMain },
         { type: 'separator' },
         { label: 'Send Test Notification', click: () => sendTestNotification(focusMain) },
         { label: 'Request Camera and Microphone Access...', click: () => {
@@ -547,6 +625,6 @@ function start() {
 
 module.exports = {
   configureWebContents, configureSession, createTeamsWindow, sendTestNotification,
-  requestMediaPermissions, start, WEB_PREFERENCES,
+  requestMediaPermissions, start, WEB_PREFERENCES, isCreatingShell,
 };
 if (require.main === module) start();

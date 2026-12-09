@@ -97,10 +97,12 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
   handle('desktop:diagnostics', () => {
     const titles = new Map();
     for (const window of BrowserWindow.getAllWindows()) {
-      const pid = window.webContents.getOSProcessId();
-      const names = titles.get(pid) || [];
-      names.push(window.getTitle());
-      titles.set(pid, names);
+      for (const contents of [window.webContents, window.getTeamsWebContents?.()].filter(Boolean)) {
+        const pid = contents.getOSProcessId();
+        const names = titles.get(pid) || [];
+        names.push(window.getTitle());
+        titles.set(pid, names);
+      }
     }
     return app.getAppMetrics().map(metric => ({
       pid: metric.pid, type: metric.type,

@@ -30,6 +30,13 @@ function isTeamsURL(value) {
   return isTrustedHost(parseURL(value), TEAMS_HOSTS);
 }
 
+// Test fixtures are opt-in and limited to an exact loopback origin.
+function fixtureOrigin(value) {
+  const url = parseURL(value);
+  return url && url.protocol === 'http:' && !url.username && !url.password &&
+    ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ? url.origin : null;
+}
+
 function classifyURL(value) {
   const url = parseURL(value);
   if (isTrustedHost(url, TEAMS_HOSTS) || isTrustedHost(url, AUTH_HOSTS)) {
@@ -45,4 +52,4 @@ function browserUserAgent(value) {
   return value.replace(/\s(?:Electron|teams-desktop-wrapper|Teams(?:[ -]Wrapper)?)\/[^\s]+/gi, '');
 }
 
-module.exports = { TEAMS_URL, classifyURL, isTeamsURL, browserUserAgent };
+module.exports = { TEAMS_URL, classifyURL, isTeamsURL, browserUserAgent, fixtureOrigin };

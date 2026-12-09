@@ -3,7 +3,7 @@ const { isTeamsURL } = require('./policy.cjs');
 
 const appIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-function configureMeetingWindows({ openWindow, reportError, onChange }) {
+function configureMeetingWindows({ openWindow, reportError, onChange, findWindow = BrowserWindow.fromWebContents }) {
   const companions = new Map();
   const meetings = new Map();
   const knownMeetings = new Set();
@@ -26,7 +26,7 @@ function configureMeetingWindows({ openWindow, reportError, onChange }) {
       console.warn('Rejected invalid meeting-window navigation request.');
       return;
     }
-    const meeting = BrowserWindow.fromWebContents(event.sender);
+    const meeting = findWindow(event.sender);
     if (!meeting) return;
     if (!knownMeetings.has(meeting)) {
       knownMeetings.add(meeting);
@@ -41,13 +41,14 @@ function configureMeetingWindows({ openWindow, reportError, onChange }) {
       companion = openWindow();
       companions.set(meeting, companion);
       meetings.set(companion, meeting);
+      const contents = companion.getTeamsWebContents?.() || companion.webContents;
       const deliver = () => {
         const appId = pending.get(companion);
-        if (appId && isTeamsURL(companion.webContents.getURL())) {
-          companion.webContents.send('meeting:navigate-companion', appId);
+        if (appId && isTeamsURL(contents.getURL())) {
+          contents.send('meeting:navigate-companion', appId);
         }
       };
-      companion.webContents.on('did-finish-load', deliver);
+      contents.on('did-finish-load', deliver);
       const onCompanionClosed = () => {
         meeting.removeListener('closed', onMeetingClosed);
         pending.delete(companion);
@@ -62,7 +63,7 @@ function configureMeetingWindows({ openWindow, reportError, onChange }) {
         pending.delete(companion);
         if (lastMeeting === meeting) lastMeeting = null;
         if (!companion.isDestroyed()) {
-          companion.webContents.removeListener('did-finish-load', deliver);
+          contents.removeListener('did-finish-load', deliver);
         }
         onChange();
       };
@@ -72,16 +73,16 @@ function configureMeetingWindows({ openWindow, reportError, onChange }) {
     pending.set(companion, appId);
     lastMeeting = meeting;
     onChange();
-    if (!companion.webContents.isLoadingMainFrame() &&
-        isTeamsURL(companion.webContents.getURL())) {
-      companion.webContents.send('meeting:navigate-companion', appId);
+    const contents = companion.getTeamsWebContents?.() || companion.webContents;
+    if (!contents.isLoadingMainFrame() && isTeamsURL(contents.getURL())) {
+      contents.send('meeting:navigate-companion', appId);
     }
     focus(companion);
   });
 
   ipcMain.on('meeting:companion-result', (event, result) => {
     if (!trustedSender(event)) return;
-    const companion = BrowserWindow.fromWebContents(event.sender);
+    const companion = findWindow(event.sender);
     if (!result || pending.get(companion) !== result.appId) return;
     pending.delete(companion);
     if (result.ok !== true) {

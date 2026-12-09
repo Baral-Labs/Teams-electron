@@ -30,6 +30,7 @@ async function run() {
   child.on('error', error => { launchError = error; });
   const running = () => child.pid && child.exitCode === null && child.signalCode === null;
   let socket;
+  let shellSocket;
   let evaluationTimeout;
   try {
     const port = await waitFor(async () => {
@@ -78,10 +79,35 @@ async function run() {
     assert.equal(state.bridge, 'undefined');
     assert.ok(state.width > 0);
     assert.doesNotMatch(state.userAgent, /Electron|Autonomique|Teams Wrapper/i);
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const shells = targets.filter(item => item.type === 'page' && /\/tabbar\.html$/.test(item.url));
+    assert.equal(shells.length, 1, 'The packaged window has one local tab bar shell');
+    assert.equal(targets.filter(item => item.type === 'page' && classifyURL(item.url) === 'internal').length, 1,
+      'The tab bar must not duplicate the Teams renderer');
+    shellSocket = new WebSocket(shells[0].webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      shellSocket.addEventListener('open', resolve, { once: true });
+      shellSocket.addEventListener('error', reject, { once: true });
+    });
+    const shellState = await new Promise((resolve, reject) => {
+      evaluationTimeout = setTimeout(() => reject(new Error('Packaged tab bar did not respond.')), 5000);
+      shellSocket.addEventListener('message', event => {
+        const message = JSON.parse(event.data);
+        if (message.id !== 1) return;
+        clearTimeout(evaluationTimeout);
+        if (message.error) reject(new Error(message.error.message));
+        else resolve(message.result.result.value);
+      });
+      shellSocket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: {
+        expression: 'JSON.stringify({height:document.getElementById("bar").offsetHeight,node:typeof require,bridge:typeof window.tabbar})', returnByValue: true,
+      } }));
+    });
+    assert.deepEqual(JSON.parse(shellState), { height: 38, node: 'undefined', bridge: 'object' });
     console.log('Packaged Autonomique Teams Wrapper launched with a responsive isolated renderer.');
   } finally {
     clearTimeout(evaluationTimeout);
     socket?.close();
+    shellSocket?.close();
     if (running()) {
       child.kill('SIGTERM');
       await delay(300);

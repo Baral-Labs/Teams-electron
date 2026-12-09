@@ -16,14 +16,40 @@ npm start
 Sign in to Teams in the app window. Cookies and local storage persist across restarts
 in `~/Library/Application Support/Teams Wrapper`, separately from your browser.
 This original storage location is retained after renaming the app to preserve sign-in.
-Use **Cmd+W** to close the focused window. Closing the main window hides it and
+Use **Cmd+W** to close the active unpinned tab when there is more than one tab.
+With one tab, it closes the focused window. Closing the main window hides it and
 keeps Teams running; click the Dock icon to reopen it. Closing another Teams window
 asks for confirmation by default, because it can end a call or unsaved work.
 This is a general warning, not call detection; disable it in Preferences if desired.
 Authentication popups can close automatically to finish sign-in without this warning.
 To quit, use **Autonomique Teams Wrapper > Quit** or **Cmd+Q** twice within three seconds.
 The first attempt shows a visible three-second reminder without taking keyboard
-focus, along with a title-bar warning and beep.
+focus, along with a tab-bar warning and beep.
+
+## Chat tabs
+
+The native top bar provides virtual tabs within each numbered Teams window. It
+does not replace Teams' own left sidebar. Single-click a chat or channel to use
+the current tab; double-click, Command-click, or middle-click a sidebar row to
+open it in another tab (or focus an existing tab for that chat). Switching tabs
+uses the sidebar when possible and does not reload Teams. If a chat cannot be
+found there, the wrapper may navigate to its saved Teams URL. During a call it
+will not make that fallback navigation, and displays a hint instead.
+
+Use **Cmd+T** for a new tab, **Cmd+Shift+T** to reopen a closed tab,
+**Cmd+1–8** to select a tab, **Cmd+9** for the last tab, and **Cmd+Shift+[ / ]**
+or **Ctrl+Tab / Ctrl+Shift+Tab** to move between tabs. **Cmd+[ / ]** goes back
+or forward, and **Cmd+R / Cmd+Shift+R** reloads. Right-click a tab to pin,
+unpin, duplicate, or close tabs. Pinned tabs stay on the left and cannot be
+closed with plain Cmd+W. Teams' Cmd+E, Cmd+K, and Cmd+G remain available.
+
+Tabs are virtual: one Teams renderer and one live view are shared within each
+numbered window. They are not independent browser pages or independent calls.
+The primary window's open tabs (up to 15), titles, Teams URLs, and pin state are
+saved in local wrapper preferences and restored on restart. This can include chat
+names and identifiers; no tab information is uploaded by the wrapper. Teams
+may change its sidebar markup, which can affect row detection and unread dots.
+Use another numbered window when you need an independent view or call.
 
 Use **Teams** (the menu next to View) **> New Teams Window** or **Cmd+N**
 to open another window with the same sign-in. Keep a call in one window and
@@ -161,10 +187,10 @@ picker is unavailable, the request fails visibly rather than choosing a screen
 automatically. System audio sharing is not guaranteed.
 
 No page has Node.js access. Remote Teams/authentication pages have no exposed
-privileged JavaScript bridge. The local Preferences/Diagnostics pages use a
-narrow bridge restricted to their exact window and local main-frame URL. A sandboxed,
-isolated preload handles only the companion-window navigation; the main process
-validates its origin and app identifier. Chromium sandboxing,
+privileged JavaScript bridge. The local tab bar and Preferences/Diagnostics pages use
+narrow bridges restricted to their exact windows and local main-frame URLs. A sandboxed,
+isolated preload handles companion-window and virtual-tab integration; the main process
+validates the sender and permitted URLs. Chromium sandboxing,
 context isolation, TLS validation, and web security remain enabled. The user agent
 uses the bundled Chromium version without Electron/app tokens for web compatibility;
 this does not make Electron an officially supported Microsoft browser.

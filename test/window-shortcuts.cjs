@@ -21,8 +21,8 @@ async function waitFor(predicate) {
 }
 
 function pressQuit(window) {
-  window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Q', modifiers: ['meta'] });
-  window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Q', modifiers: ['meta'] });
+  window.getTeamsWebContents().sendInputEvent({ type: 'keyDown', keyCode: 'Q', modifiers: ['meta'] });
+  window.getTeamsWebContents().sendInputEvent({ type: 'keyUp', keyCode: 'Q', modifiers: ['meta'] });
 }
 
 async function run() {
@@ -56,61 +56,167 @@ async function run() {
         <button data-tid="ef56c0de-36fc-4ef8-b417-3d82ba9d073c"
           onclick="window.selectedApp='calendar'">Calendar</button>
       </nav>`;
+  const chatFixture = `<div data-tid="chat-list">
+    <div data-tid="chat-list-item" data-chat-key="sarah" data-title="Sarah Chen" role="treeitem"><a href="#sarah">Sarah Chen</a></div>
+    <div data-tid="chat-list-item" data-chat-key="eng" data-title="Engineering" role="treeitem"><a href="#eng">Engineering</a></div>
+    <div data-tid="chat-list-item" data-chat-key="ops" data-title="Operations" role="treeitem"><a href="#ops">Operations</a><i data-tid="unread-dot"></i></div>
+  </div>`;
   await session.fromPartition('persist:teams').protocol.handle('https', () =>
-    new Response(`<title>Teams mock</title><main></main><script>
-      setTimeout(() => { document.querySelector('main').innerHTML = ${JSON.stringify(sidebar)}; }, 100);
+    new Response(`<title>Teams mock</title><main>${chatFixture}</main><script>
+      window.__bootNonce = Math.random();
+      document.querySelectorAll('[data-chat-key]').forEach(row => row.addEventListener('click', event => {
+        event.preventDefault();
+        document.querySelectorAll('[data-chat-key]').forEach(item => item.setAttribute('aria-selected', String(item === row)));
+        location.hash = row.dataset.chatKey;
+        document.title = row.dataset.title + ' | Microsoft Teams';
+      }));
+      setTimeout(() => { document.querySelector('main').insertAdjacentHTML('beforeend', ${JSON.stringify(sidebar)}); }, 100);
       </script>`, { headers: { 'content-type': 'text/html' } }));
   start();
   await waitFor(() => BrowserWindow.getAllWindows().length === 1);
   const main = BrowserWindow.getAllWindows()[0];
-  await waitFor(() => !main.webContents.isLoading());
-  await waitFor(async () => await main.webContents.executeJavaScript(
+  app.focus({ steal: true });
+  // Headless/remote macOS sessions may not grant foreground activation to Electron.
+  const nativeFocusedWindow = BrowserWindow.getFocusedWindow;
+  BrowserWindow.getFocusedWindow = () => nativeFocusedWindow.call(BrowserWindow) || main;
+  await waitFor(() => !main.getTeamsWebContents().isLoading());
+  await waitFor(async () => await main.getTeamsWebContents().executeJavaScript(
     '!!document.querySelector("[data-tid=app-bar-wrapper]")',
   ));
   assert.equal(app.getName(), 'Teams');
   assert.equal(trays.length, 0, 'Menu-bar icon must be disabled by default');
+  const contents = main.getTeamsWebContents();
+  const controller = main.tabController;
+  await waitFor(async () => await main.webContents.executeJavaScript('document.querySelectorAll(".tab").length') === 1);
+  assert.equal(main.contentView.children.length, 1, 'Only one Teams WebContentsView is mounted');
+  assert.deepEqual(main.contentView.children[0].getBounds(), {
+    x: 0, y: 38, width: main.getContentSize()[0], height: main.getContentSize()[1] - 38,
+  });
+  assert.notEqual(contents.id, main.webContents.id);
+  assert.equal(contents.session, session.fromPartition('persist:teams'));
+  assert.equal(await main.webContents.executeJavaScript('document.querySelector("#bar").offsetHeight'), 38);
+  assert.equal(await contents.executeJavaScript('typeof window.tabbar'), 'undefined');
+  const nonce = await contents.executeJavaScript('window.__bootNonce');
+  const clickRow = (key, options = {}) => contents.executeJavaScript(`document.querySelector('[data-chat-key="${key}"]')
+    .dispatchEvent(new MouseEvent('click', ${JSON.stringify({ bubbles: true, cancelable: true, detail: 1, ...options })}))`);
+  await clickRow('sarah');
+  await waitFor(() => controller.model.active.chatKey === 'sarah');
+  assert.equal(controller.model.active.title, 'Sarah Chen');
+  assert.equal(controller.model.tabs.length, 1, 'A single click replaces the active tab');
+  await clickRow('eng');
+  await waitFor(() => controller.model.active.chatKey === 'eng');
+  await contents.executeJavaScript(`(() => { const row = document.querySelector('[data-chat-key="eng"]');
+    row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 }));
+    row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2 })); })()`);
+  await waitFor(() => controller.model.tabs.length === 2 && controller.model.active.chatKey === 'eng');
+  assert.equal(controller.model.tabs[0].chatKey, 'sarah', 'Double-click preserves the previous tab');
+  await clickRow('ops', { metaKey: true });
+  await waitFor(() => controller.model.tabs.length === 3 && controller.model.active.chatKey === 'ops');
+  await waitFor(() => controller.model.tabs.find(tab => tab.chatKey === 'ops')?.unread);
+  const sarah = controller.model.tabs.find(tab => tab.chatKey === 'sarah');
+  await main.webContents.executeJavaScript(`document.querySelector('[data-id="${sarah.id}"]').click()`);
+  await waitFor(async () => await contents.executeJavaScript('location.hash') === '#sarah');
+  assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce, 'Switching matching rows must not reload Teams');
+  await clickRow('ops', { metaKey: true });
+  await waitFor(() => controller.model.active.chatKey === 'ops');
+  assert.equal(controller.model.tabs.length, 3, 'Opening the same chat focuses its existing tab');
+  const press = (keyCode, modifiers) => {
+    contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+    contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+  };
+  press('1', ['meta']);
+  await waitFor(() => controller.model.activeId === sarah.id);
+  press('9', ['meta']);
+  await waitFor(() => controller.model.active.chatKey === 'ops');
+  press('Tab', ['control']);
+  await waitFor(() => controller.model.activeId === sarah.id);
+  press('Tab', ['control', 'shift']);
+  await waitFor(() => controller.model.active.chatKey === 'ops');
+  for (const key of ['e', 'k', 'g']) {
+    let prevented = false;
+    contents.emit('before-input-event', { preventDefault: () => { prevented = true; } },
+      { type: 'keyDown', key, meta: true, control: false, alt: false, shift: false });
+    assert.equal(prevented, false, `Cmd+${key.toUpperCase()} must remain available to Teams`);
+  }
+  press('T', ['meta']);
+  await waitFor(() => controller.model.tabs.length === 4);
+  const newId = controller.model.activeId;
+  await main.webContents.executeJavaScript(`window.tabbar.action('pin', '${newId}')`);
+  await waitFor(() => controller.model.tabs[0].id === newId && controller.model.active.pinned);
+  press('W', ['meta']);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(controller.model.tabs.length, 4, 'Cmd+W must not close a pinned tab');
+  await main.webContents.executeJavaScript(`window.tabbar.action('pin', '${newId}')`);
+  await waitFor(() => !controller.model.active.pinned);
+  press('W', ['meta']);
+  await waitFor(() => controller.model.tabs.length === 3);
+  press('T', ['meta', 'shift']);
+  await waitFor(() => controller.model.tabs.length === 4 && controller.model.activeId === newId);
+  assert.equal(loadSettings(profile).tabs.tabs.length, 4);
+  const previous = controller.model.activeId;
+  const absent = controller.model.open({ title: 'Absent', chatKey: 'absent', url: 'https://teams.cloud.microsoft/missing' });
+  controller.model.select(previous); controller.publish();
+  await contents.executeJavaScript(`const h = document.createElement('button'); h.id = 'hangup-button'; h.textContent = 'Leave'; document.body.append(h)`);
+  await main.webContents.executeJavaScript(`document.querySelector('[data-id="${absent.id}"]').click()`);
+  await waitFor(async () => await main.webContents.executeJavaScript('!document.getElementById("hint").hidden'));
+  await waitFor(() => controller.pending === null);
+  assert.equal(controller.model.activeId, previous, 'An unavailable tab must not navigate away from a call');
+  assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce);
+  assert.equal(await contents.executeJavaScript('!!document.getElementById("hangup-button")'), true);
+  await contents.executeJavaScript('document.getElementById("hangup-button").remove()');
+  controller.command('close-others', sarah.id);
+  await waitFor(async () => controller.model.tabs.length === 1 && await contents.executeJavaScript('location.hash') === '#sarah');
+  assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce);
+  await main.webContents.executeJavaScript(`document.getElementById('empty').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  await waitFor(() => controller.model.tabs.length === 2);
+  controller.command('close', controller.model.activeId);
+  await waitFor(() => controller.model.tabs.length === 1);
   const teamsMenu = Menu.getApplicationMenu().items.find((item) =>
     item.submenu?.items.some((entry) => entry.label === 'New Teams Window')).submenu;
   const newWindow = teamsMenu.items.find((item) => item.label === 'New Teams Window');
   assert.equal(newWindow.accelerator, 'CmdOrCtrl+N');
-  assert.ok(teamsMenu.items.some((item) => item.role === 'close'));
+  assert.ok(teamsMenu.items.some((item) => item.label === 'Close Tab or Window'));
   const settingsMenu = Menu.getApplicationMenu().items.find((item) =>
     item.submenu?.items.some((entry) => entry.label === 'Teams Notifications')).submenu;
   const notifications = settingsMenu.items.find((item) => item.label === 'Teams Notifications');
   const login = settingsMenu.items.find((item) => item.label === 'Launch at Login');
   assert.equal(login.enabled, false, 'Source Electron runs must not register themselves at login');
   assert.equal(notifications.checked, true);
-  assert.equal(await main.webContents.executeJavaScript('Notification.requestPermission()'), 'granted');
+  assert.equal(await main.getTeamsWebContents().executeJavaScript('Notification.requestPermission()'), 'granted');
   notifications.click(notifications, main, {});
   assert.equal(JSON.parse(await readFile(join(profile, 'settings.json'), 'utf8')).notificationsEnabled, false);
   assert.equal(loadSettings(profile).notificationsEnabled, false);
-  assert.equal(await main.webContents.executeJavaScript('Notification.permission'), 'denied');
-  assert.equal(await main.webContents.executeJavaScript('Notification.requestPermission()'), 'denied');
+  assert.equal(await main.getTeamsWebContents().executeJavaScript('Notification.permission'), 'denied');
+  assert.equal(await main.getTeamsWebContents().executeJavaScript('Notification.requestPermission()'), 'denied');
   notifications.click(notifications, main, {});
-  assert.equal(await main.webContents.executeJavaScript('Notification.permission'), 'granted');
+  assert.equal(await main.getTeamsWebContents().executeJavaScript('Notification.permission'), 'granted');
 
+  app.show();
+  app.focus({ steal: true });
+  main.show();
   main.focus();
-  await waitFor(() => main.isFocused());
   const topItem = Menu.getApplicationMenu().getMenuItemById('always-on-top');
   topItem.click(topItem, main, {});
   assert.equal(main.isAlwaysOnTop(), true);
   const zoomIn = Menu.getApplicationMenu().items.find(item => item.label === 'View')
     .submenu.items.find(item => item.label === 'Zoom In');
   zoomIn.click(zoomIn, main, {});
-  assert.ok(Math.abs(main.webContents.getZoomFactor() - 1.2) < 0.001);
+  assert.ok(Math.abs(main.getTeamsWebContents().getZoomFactor() - 1.2) < 0.001);
   main.setSize(1000, 700);
+  assert.deepEqual(main.contentView.children[0].getBounds(), {
+    x: 0, y: 38, width: main.getContentSize()[0], height: main.getContentSize()[1] - 38,
+  });
   await waitFor(async () => {
     const state = JSON.parse(await readFile(join(profile, 'settings.json'), 'utf8')).windows['1'];
     return state?.bounds.width === 1000 && state.alwaysOnTop && Math.abs(state.zoom - 1.2) < 0.001;
   });
   assert.deepEqual(loadSettings(profile).windows['1'].bounds, main.getNormalBounds());
   main.focus();
-  await waitFor(() => main.isFocused());
   topItem.click(topItem, main, {});
   assert.equal(main.isAlwaysOnTop(), false);
 
   const promptsBeforeSignIn = closePrompts;
-  await main.webContents.executeJavaScript('window.open("https://login.microsoftonline.com/common/oauth2/authorize"); void 0');
+  await main.getTeamsWebContents().executeJavaScript('window.open("https://login.microsoftonline.com/common/oauth2/authorize"); void 0');
   await waitFor(() => BrowserWindow.getAllWindows().length === 2);
   const signIn = BrowserWindow.getAllWindows().find(window => window !== main);
   await waitFor(() => !signIn.webContents.isLoading());
@@ -145,7 +251,7 @@ async function run() {
   await preferences.webContents.executeJavaScript('document.getElementById("menu-bar-icon").click()');
   await waitFor(() => trays[1].isDestroyed());
   Tray.prototype.setToolTip = setToolTip;
-  assert.equal(await main.webContents.executeJavaScript('typeof window.desktop'), 'undefined');
+  assert.equal(await main.getTeamsWebContents().executeJavaScript('typeof window.desktop'), 'undefined');
   assert.equal(await preferences.webContents.executeJavaScript(
     'window.desktop.diagnostics().then(() => false, error => /rejected/.test(error.message))',
   ), true, 'Preferences must not access the diagnostics-only IPC');
@@ -202,11 +308,15 @@ async function run() {
   ));
   assert.ok(metricRequests > 0);
   diagnostics.hide();
+  if (!nativeFocusedWindow.call(BrowserWindow) && !await diagnostics.webContents.executeJavaScript('document.hidden')) {
+    await diagnostics.webContents.executeJavaScript(`Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange'));`);
+  }
   await waitFor(async () => await diagnostics.webContents.executeJavaScript('document.hidden'));
   const hiddenRequests = metricRequests;
   await new Promise(resolve => setTimeout(resolve, 2200));
   assert.equal(metricRequests, hiddenRequests, 'Monitoring must pause while hidden');
   diagnostics.show();
+  if (!nativeFocusedWindow.call(BrowserWindow)) await diagnostics.webContents.executeJavaScript(`Object.defineProperty(document, 'hidden', { configurable: true, value: false }); document.dispatchEvent(new Event('visibilitychange'));`);
   await waitFor(() => metricRequests > hiddenRequests);
   await diagnostics.webContents.executeJavaScript('document.getElementById("monitor").click()');
   const stoppedRequests = metricRequests;
@@ -219,14 +329,14 @@ async function run() {
   const returnToMeeting = Menu.getApplicationMenu().getMenuItemById('return-to-meeting');
   assert.equal(returnToMeeting.enabled, false);
   const clickChat = `document.querySelector('[data-tid="app-bar-wrapper"] button span').click()`;
-  await main.webContents.executeJavaScript(clickChat);
-  assert.equal(await main.webContents.executeJavaScript('window.selectedApp'), 'chat');
+  await main.getTeamsWebContents().executeJavaScript(clickChat);
+  assert.equal(await main.getTeamsWebContents().executeJavaScript('window.selectedApp'), 'chat');
   assert.equal(BrowserWindow.getAllWindows().length, 1, 'Ordinary navigation must stay in the same window');
 
   const originalAsk = systemPreferences.askForMediaAccess;
   systemPreferences.askForMediaAccess = async () => true;
   try {
-    await main.webContents.executeJavaScript(`(async () => {
+    await main.getTeamsWebContents().executeJavaScript(`(async () => {
       window.testStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
       const hangup = document.createElement('button');
       hangup.id = 'hangup-button';
@@ -234,17 +344,17 @@ async function run() {
       document.body.append(hangup);
       window.selectedApp = 'meeting';
     })()`);
-    await main.webContents.executeJavaScript(clickChat);
+    await main.getTeamsWebContents().executeJavaScript(clickChat);
     await waitFor(() => BrowserWindow.getAllWindows().length === 2);
     const companion = BrowserWindow.getAllWindows().find(window => window !== main);
-    await waitFor(() => !companion.webContents.isLoading());
+    await waitFor(() => !companion.getTeamsWebContents().isLoading());
     await waitFor(async () =>
-      await companion.webContents.executeJavaScript('window.selectedApp') === 'chat');
-    assert.equal(companion.webContents.session, main.webContents.session);
-    assert.ok(Math.abs(main.webContents.getZoomFactor() - 1.2) < 0.001);
-    assert.equal(companion.webContents.getZoomFactor(), 1, 'Zoom must be isolated per window');
-    assert.equal(await main.webContents.executeJavaScript('window.selectedApp'), 'meeting');
-    assert.deepEqual(await main.webContents.executeJavaScript(
+      await companion.getTeamsWebContents().executeJavaScript('window.selectedApp') === 'chat');
+    assert.equal(companion.getTeamsWebContents().session, main.getTeamsWebContents().session);
+    assert.ok(Math.abs(main.getTeamsWebContents().getZoomFactor() - 1.2) < 0.001);
+    assert.equal(companion.getTeamsWebContents().getZoomFactor(), 1, 'Zoom must be isolated per window');
+    assert.equal(await main.getTeamsWebContents().executeJavaScript('window.selectedApp'), 'meeting');
+    assert.deepEqual(await main.getTeamsWebContents().executeJavaScript(
       'window.testStream.getTracks().map(track => track.readyState)',
     ), ['live', 'live']);
     assert.equal(returnToMeeting.enabled, true);
@@ -252,22 +362,22 @@ async function run() {
     returnToMeeting.click(returnToMeeting, companion, {});
     await waitFor(() => main.isVisible());
 
-    await main.webContents.executeJavaScript(
+    await main.getTeamsWebContents().executeJavaScript(
       `document.querySelector('[data-tid="ef56c0de-36fc-4ef8-b417-3d82ba9d073c"]').click()`,
     );
     await waitFor(async () =>
-      await companion.webContents.executeJavaScript('window.selectedApp') === 'calendar');
+      await companion.getTeamsWebContents().executeJavaScript('window.selectedApp') === 'calendar');
     assert.equal(BrowserWindow.getAllWindows().length, 2, 'Sidebar clicks must reuse the companion');
-    assert.equal(await companion.webContents.executeJavaScript('window.selectedApp'), 'calendar');
+    assert.equal(await companion.getTeamsWebContents().executeJavaScript('window.selectedApp'), 'calendar');
     companion.close();
     await waitFor(() => companion.isDestroyed());
-    assert.deepEqual(await main.webContents.executeJavaScript(
+    assert.deepEqual(await main.getTeamsWebContents().executeJavaScript(
       'window.testStream.getTracks().map(track => track.readyState)',
     ), ['live', 'live']);
-    await main.webContents.executeJavaScript(`document.getElementById('hangup-button').remove();
+    await main.getTeamsWebContents().executeJavaScript(`document.getElementById('hangup-button').remove();
       window.testStream.getTracks().forEach(track => track.stop());`);
-    await main.webContents.executeJavaScript(clickChat);
-    assert.equal(await main.webContents.executeJavaScript('window.selectedApp'), 'chat');
+    await main.getTeamsWebContents().executeJavaScript(clickChat);
+    assert.equal(await main.getTeamsWebContents().executeJavaScript('window.selectedApp'), 'chat');
     assert.equal(BrowserWindow.getAllWindows().length, 1, 'Navigation must resume after leaving the meeting view');
   } finally {
     systemPreferences.askForMediaAccess = originalAsk;
@@ -276,28 +386,28 @@ async function run() {
   newWindow.click(newWindow, main, {});
   await waitFor(() => BrowserWindow.getAllWindows().length === 2);
   const secondary = BrowserWindow.getAllWindows().find((item) => item !== main);
-  await waitFor(() => !secondary.webContents.isLoading());
+  await waitFor(() => !secondary.getTeamsWebContents().isLoading());
   closeChoice = 0;
   secondary.close();
   assert.equal(secondary.isDestroyed(), false, 'Cancel must preserve the window');
   closeChoice = 1;
-  await secondary.webContents.executeJavaScript(
+  await secondary.getTeamsWebContents().executeJavaScript(
     'window.onbeforeunload = event => { event.preventDefault(); event.returnValue = "Do not leave"; }; void 0;',
     true,
   );
   let secondaryPrevented = false;
-  secondary.webContents.once('will-prevent-unload', () => { secondaryPrevented = true; });
+  secondary.getTeamsWebContents().once('will-prevent-unload', () => { secondaryPrevented = true; });
   secondary.close();
   await waitFor(() => secondaryPrevented);
   assert.equal(secondary.isDestroyed(), false, 'Normal window close must respect page unload protection');
-  await secondary.webContents.executeJavaScript('window.onbeforeunload = null');
+  await secondary.getTeamsWebContents().executeJavaScript('window.onbeforeunload = null');
   secondary.close();
   await waitFor(() => secondary.isDestroyed());
   assert.equal(main.isDestroyed(), false);
-  main.close();
+  press('W', ['meta']);
   await waitFor(() => !main.isVisible());
   assert.equal(main.isDestroyed(), false);
-  await main.webContents.executeJavaScript(
+  await main.getTeamsWebContents().executeJavaScript(
     `window.addEventListener("keydown", event => event.preventDefault());
      window.addEventListener("beforeunload", event => {
        event.preventDefault();
@@ -306,17 +416,18 @@ async function run() {
     true,
   );
   let unloadPrevented = false;
-  main.webContents.on('will-prevent-unload', () => { unloadPrevented = true; });
+  main.getTeamsWebContents().on('will-prevent-unload', () => { unloadPrevented = true; });
   pressQuit(main);
   await waitFor(() => main.isVisible());
   assert.equal(main.isVisible(), true);
   assert.equal(main.isDestroyed(), false);
   assert.equal(main.getTitle(), 'Press Cmd+Q again to quit Teams');
+  assert.equal(await main.webContents.executeJavaScript('document.getElementById("quit").hidden'), false);
   const notice = BrowserWindow.getAllWindows().find(window => window.getTitle() === 'Confirm Quit');
   assert.ok(notice, 'First quit should create a visible reminder without moving focus');
   await waitFor(() => notice.isVisible());
   assert.equal(notice.isFocusable(), false);
-  main.webContents.sendInputEvent({
+  main.getTeamsWebContents().sendInputEvent({
     type: 'keyDown', keyCode: 'Q', modifiers: ['meta', 'isautorepeat'],
   });
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -338,12 +449,14 @@ async function run() {
   console.log('Window menu, close behavior and quit confirmation verified.');
 }
 
+const timeout = setTimeout(() => { console.error('Window shortcut test timed out'); app.exit(1); }, 45000);
 run().then(() => finish(0), (error) => {
   console.error(error);
   return finish(1);
 });
 
 async function finish(code) {
+  clearTimeout(timeout);
   for (const window of BrowserWindow.getAllWindows()) window.destroy();
   try {
     if (app.isReady()) await session.fromPartition('persist:teams').clearStorageData();

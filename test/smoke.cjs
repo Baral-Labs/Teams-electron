@@ -6,9 +6,10 @@ const { join } = require('node:path');
 const { app, BrowserWindow, dialog, Notification, session, systemPreferences } = require('electron');
 const {
   configureWebContents, configureSession, createTeamsWindow, sendTestNotification,
-  requestMediaPermissions, WEB_PREFERENCES,
+  requestMediaPermissions, WEB_PREFERENCES, isCreatingShell,
 } = require('../src/main.cjs');
 const { TEAMS_URL } = require('../src/policy.cjs');
+const { createTabController } = require('../src/tab-controller.cjs');
 
 let profile;
 let window;
@@ -30,6 +31,7 @@ async function run() {
   let iframeLoaded = false;
   let useDefaultBlocking = false;
   app.on('browser-window-created', (_event, child) => {
+    if (isCreatingShell()) return;
     configureWebContents(child.webContents, {
       ...options,
       onBlocked: useDefaultBlocking ? undefined : options.onBlocked,
@@ -41,7 +43,13 @@ async function run() {
   server = createServer((request, response) => {
     requestUserAgents.push(request.headers['user-agent']);
     response.writeHead(200, { 'content-type': 'text/html' });
-    response.end('<!doctype html><title>User agent check</title>');
+    response.end(request.url.startsWith('/tabs') ? `<!doctype html><title>Fixture</title>
+      <div data-tid="chat-list-item" role="treeitem" data-chat-key="a" data-title="Alpha"><a href="#a">Alpha</a></div>
+      <div data-tid="chat-list-item" role="treeitem" data-chat-key="b" data-title="Beta"><a href="#b">Beta</a></div>
+      <script>window.__bootNonce = Math.random(); document.querySelectorAll('[data-chat-key]').forEach(row => row.onclick = event => {
+        event.preventDefault(); document.querySelectorAll('[data-chat-key]').forEach(item => item.setAttribute('aria-selected', String(item === row)));
+        location.hash = row.dataset.chatKey; document.title = row.dataset.title;
+      });</script>` : '<!doctype html><title>User agent check</title>');
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const testServerURL = `http://127.0.0.1:${server.address().port}/`;
@@ -74,7 +82,7 @@ async function run() {
 
   async function waitFor(predicate) {
     const deadline = Date.now() + 5000;
-    while (!predicate()) {
+    while (!await predicate()) {
       if (Date.now() > deadline) throw new Error('Navigation event timed out');
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
@@ -278,34 +286,37 @@ async function run() {
   teamsSession.protocol.handle('https', () => new Response('<title>Teams mock</title>', {
     headers: { 'content-type': 'text/html' },
   }));
-  const callWindow = createTeamsWindow(false);
-  const chatWindow = createTeamsWindow(false);
-  await Promise.all([callWindow.loadURL(TEAMS_URL), chatWindow.loadURL(TEAMS_URL)]);
-  assert.equal(callWindow.webContents.session, chatWindow.webContents.session);
+  const callWindow = createTeamsWindow(false, undefined, options);
+  const chatWindow = createTeamsWindow(false, undefined, options);
+  await Promise.all([callWindow.getTeamsWebContents().loadURL(TEAMS_URL), chatWindow.getTeamsWebContents().loadURL(TEAMS_URL)]);
+  await waitFor(() => !callWindow.webContents.isLoading() && !chatWindow.webContents.isLoading());
+  assert.match(callWindow.webContents.getURL(), /tabbar\.html$/);
+  assert.equal(callWindow.contentView.children.length, 1);
+  assert.equal(callWindow.getTeamsWebContents().session, chatWindow.getTeamsWebContents().session);
   assert.notEqual(callWindow.getTitle(), chatWindow.getTitle());
   assert.match(callWindow.getTitle(), /Window 1$/);
   assert.match(chatWindow.getTitle(), /Window 2$/);
   systemPreferences.askForMediaAccess = async () => true;
   try {
-    await callWindow.webContents.executeJavaScript(`navigator.mediaDevices
+    await callWindow.getTeamsWebContents().executeJavaScript(`navigator.mediaDevices
       .getUserMedia({audio: true, video: true})
       .then(stream => { window.testStream = stream; })`);
-    await chatWindow.loadURL('https://teams.cloud.microsoft/chat');
-    assert.equal(callWindow.webContents.getURL(), TEAMS_URL);
-    assert.deepEqual(await callWindow.webContents.executeJavaScript(
+    await chatWindow.getTeamsWebContents().loadURL('https://teams.cloud.microsoft/chat');
+    assert.equal(callWindow.getTeamsWebContents().getURL(), TEAMS_URL);
+    assert.deepEqual(await callWindow.getTeamsWebContents().executeJavaScript(
       'window.testStream.getTracks().map(track => track.readyState)',
     ), ['live', 'live']);
-    await chatWindow.webContents.executeJavaScript(
+    await chatWindow.getTeamsWebContents().executeJavaScript(
       'window.open("https://example.com/second-window", "_blank")',
     );
     await waitFor(() => opened.length === 5);
     assert.equal(opened[4], 'https://example.com/second-window');
     chatWindow.close();
     assert.equal(callWindow.isDestroyed(), false);
-    assert.deepEqual(await callWindow.webContents.executeJavaScript(
+    assert.deepEqual(await callWindow.getTeamsWebContents().executeJavaScript(
       'window.testStream.getTracks().map(track => track.readyState)',
     ), ['live', 'live']);
-    await callWindow.webContents.executeJavaScript(
+    await callWindow.getTeamsWebContents().executeJavaScript(
       'window.testStream.getTracks().forEach(track => track.stop())',
     );
   } finally {
@@ -313,6 +324,25 @@ async function run() {
     if (!chatWindow.isDestroyed()) chatWindow.destroy();
     if (!callWindow.isDestroyed()) callWindow.destroy();
   }
+  const fixtureOrigin = new URL(testServerURL).origin;
+  const fixture = createTeamsWindow(false, undefined, { ...options, fixtureOrigin });
+  const fixtureTabs = createTabController(fixture, { fixtureOrigin });
+  await fixture.getTeamsWebContents().loadURL(`${fixtureOrigin}/tabs`);
+  const fixtureContents = fixture.getTeamsWebContents();
+  const nonce = await fixtureContents.executeJavaScript('window.__bootNonce');
+  await fixtureContents.executeJavaScript('document.querySelector("[data-chat-key=a]").click()');
+  await waitFor(() => fixtureTabs.model.active.chatKey === 'a');
+  await fixtureContents.executeJavaScript(`document.querySelector('[data-chat-key=b]').dispatchEvent(
+    new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))`);
+  await waitFor(() => fixtureTabs.model.tabs.length === 2 && fixtureTabs.model.active.chatKey === 'b');
+  fixtureTabs.select(fixtureTabs.model.tabs[0].id);
+  await waitFor(async () => await fixtureContents.executeJavaScript('location.hash') === '#a');
+  assert.equal(await fixtureContents.executeJavaScript('window.__bootNonce'), nonce);
+  fixtureTabs.open({ chatKey: 'missing', title: 'Missing', url: `${fixtureOrigin}/tabs?fallback` });
+  await waitFor(() => fixtureContents.getURL() === `${fixtureOrigin}/tabs?fallback` && !fixtureContents.isLoading());
+  assert.notEqual(await fixtureContents.executeJavaScript('window.__bootNonce'), nonce,
+    'An unavailable chat can fall back to navigation outside a call');
+  fixture.destroy();
   const originalNotificationShow = Notification.prototype.show;
   const originalNotificationSupported = Notification.isSupported;
   const originalNotificationError = dialog.showErrorBox;

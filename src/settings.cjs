@@ -1,6 +1,7 @@
 const { readFileSync, writeFileSync, renameSync } = require('node:fs');
 const { join } = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { VirtualTabs } = require('./virtual-tabs.cjs');
 
 const defaultSettings = () => ({
   notificationsEnabled: true, confirmClose: true, showMenuBarIcon: false, windows: {},
@@ -39,6 +40,9 @@ function decodeSettings(contents) {
         zoom: state.zoom, maximized: state.maximized, alwaysOnTop: state.alwaysOnTop,
       };
     }
+  }
+  if (value.tabs && typeof value.tabs === 'object' && Array.isArray(value.tabs.tabs)) {
+    settings.tabs = new VirtualTabs(value.tabs).serialize();
   }
   return settings;
 }
