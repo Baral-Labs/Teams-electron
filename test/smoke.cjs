@@ -44,6 +44,7 @@ async function run() {
     requestUserAgents.push(request.headers['user-agent']);
     response.writeHead(200, { 'content-type': 'text/html' });
     response.end(request.url.startsWith('/tabs') ? `<!doctype html><title>Fixture</title>
+      <div id="teams-header" style="-webkit-app-region: drag; app-region: drag;"><button id="waffle">9 dots</button><input id="search" /></div>
       <div data-tid="app-bar-wrapper"><button data-tid="copilot-app" aria-label="Copilot, 2 unread">Copilot</button></div>
       <div data-tid="chat-list-item" role="treeitem" data-chat-key="a" data-title="Alpha"><a href="#a">Alpha</a></div>
       <div data-tid="chat-list-item" role="treeitem" data-chat-key="b" data-title="Beta"><a href="#b">Beta</a></div>
@@ -354,6 +355,7 @@ async function run() {
   await waitFor(async () => await fixtureContents.executeJavaScript('location.hash') === '#copilot');
   assert.equal(await fixtureContents.executeJavaScript('window.__bootNonce'), nonce);
   assert.equal(await fixture.webContents.executeJavaScript('document.getElementById("empty")'), null);
+  await waitFor(async () => await fixtureContents.executeJavaScript('getComputedStyle(document.getElementById("teams-header")).webkitAppRegion') === 'no-drag');
   fixtureTabs.open({ chatKey: 'missing', title: 'Missing', url: `${fixtureOrigin}/tabs?fallback` });
   await waitFor(() => fixtureContents.getURL() === `${fixtureOrigin}/tabs?fallback` && !fixtureContents.isLoading());
   assert.notEqual(await fixtureContents.executeJavaScript('window.__bootNonce'), nonce,

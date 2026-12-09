@@ -211,6 +211,12 @@ function createTeamsWindow(show = true, state, options = {}) {
   window.on('resize', resizeView);
   window.once('closed', () => { if (!teamsContents.isDestroyed()) teamsContents.close(); });
   configureWebContents(teamsContents, options);
+  // Teams's web header sets app-region: drag for PWA mode, which steals clicks
+  // on the 9-dots launcher and search bar inside a hiddenInset Electron window.
+  const disableWebDragCSS = '*, *::before, *::after { -webkit-app-region: no-drag !important; app-region: no-drag !important; }';
+  teamsContents.on('did-finish-load', () => {
+    teamsContents.insertCSS(disableWebDragCSS).catch(() => {});
+  });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   let shellClosing = false;
