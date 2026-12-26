@@ -11,13 +11,12 @@ if (process.isMainFrame) {
   document.addEventListener('click', (event) => {
     if (!isTeamsPage() || !(event.target instanceof Element)) return;
     const appButton = event.target.closest('[data-tid="app-bar-wrapper"] button[data-tid]');
-    const hangup = document.getElementById('hangup-button');
-    if (!appButton || !hangup || !hangup.getClientRects().length ||
-        getComputedStyle(hangup).visibility === 'hidden') return;
+    if (!appButton || !inCall()) return;
     const appId = appButton.getAttribute('data-tid');
     if (!appIdPattern.test(appId)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    reportCall(); // A quick sidebar click can precede the observer's first report.
     ipcRenderer.send('meeting:open-companion', appId);
   }, true);
 
@@ -125,8 +124,18 @@ if (process.isMainFrame) {
   let dedicatedView = false;
   let reportTimer;
   let lastReport = '';
+  let lastInCall = false;
+  const reportCall = () => {
+    const active = inCall();
+    if (active !== lastInCall) {
+      lastInCall = active;
+      ipcRenderer.send('meeting:state', { inCall: active });
+    }
+  };
   const report = () => {
     if (!isTabPage()) return;
+    // Share the debounced observer and periodic fallback with tab reporting.
+    reportCall();
     const row = document.querySelector(selected);
     const appEl = !row ? document.querySelector(selectedApp)?.closest(appButtons) : null;
     const header = document.querySelector('[data-tid="chat-title"], [data-tid="channel-header-title"]');
@@ -141,10 +150,11 @@ if (process.isMainFrame) {
   };
   const schedule = () => { clearTimeout(reportTimer); reportTimer = setTimeout(report, 100); };
   document.addEventListener('DOMContentLoaded', () => {
+    if (!isTabPage()) return;
     new MutationObserver(schedule).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     schedule();
+    setInterval(report, 1500);
   });
-  setInterval(report, 1500);
   const rowForEvent = event => {
     if (!(event.target instanceof Element)) return null;
     const row = event.target.closest(rows);
@@ -195,7 +205,13 @@ if (process.isMainFrame) {
   }, true);
   ipcRenderer.on('tabs:observe', (_event, tabs, kind) => { observedTabs = Array.isArray(tabs) ? tabs : []; dedicatedView = kind === 'view'; schedule(); });
   ipcRenderer.on('tabs:activate-chat', (_event, tab) => {
-    if (!isTabPage() || !tab || typeof tab !== 'object') return;
+    if (!isTabPage() || !tab || typeof tab.id !== 'string') return;
+    // A blank tab borrows the current chat until the user picks a row.
+    if (tab.chatKey === null && isTabURL(tab.url) &&
+        (tab.url === `${new URL(tab.url).origin}/` || (fixtureOrigin && tab.url === location.href.split('#')[0]))) {
+      ipcRenderer.send('tabs:activation-result', tab.id, true);
+      return;
+    }
     const row = matchRow(tab);
     if (row) { row.click(); ipcRenderer.send('tabs:activation-result', tab.id, true); schedule(); return; }
     if (inCall()) { ipcRenderer.send('tabs:activation-result', tab.id, false); ipcRenderer.send('tabs:hint', 'In a call — this tab cannot be opened without leaving the meeting.'); return; }

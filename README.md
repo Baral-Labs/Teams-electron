@@ -34,7 +34,8 @@ Use **Cmd+W** to close the active unpinned tab when there is more than one tab.
 With one tab, it closes the focused window. Closing the main window hides it and
 keeps Teams running; click the Dock icon to reopen it. Closing another Teams window
 asks for confirmation by default, because it can end a call or unsaved work.
-This is a general warning, not call detection; disable it in Preferences if desired.
+The warning mentions the call when Teams shows **Leave**. You can disable the
+warning in Preferences.
 Authentication popups can close automatically to finish sign-in without this warning.
 To quit, use **Teams-electron > Quit** or **Cmd+Q** twice within three seconds.
 The first attempt shows a visible three-second reminder without taking keyboard
@@ -70,19 +71,17 @@ to open another window with the same sign-in. Keep a call in one window and
 open chat in the other; use the **Window** menu to switch between numbered
 windows. The wrapper does not move an existing call into a different renderer.
 
-When the live meeting's **Leave** control is visible, clicking an app in Teams'
-left sidebar opens that app in a companion window instead of removing the meeting
-view. Later sidebar clicks reuse that companion. Use **Teams > Return to Meeting
-Window** or **Cmd+Option+R** to bring the preserved meeting window forward.
-The windows share your sign-in; the call stays in its original renderer.
-This integration recognizes Teams' current meeting and sidebar controls, does
-not capture audio/video, and does not create a picture-in-picture video overlay.
-Keyboard shortcuts, search results, and other in-page navigation are not redirected.
-The return command remembers the meeting window until it is closed; it does not
-assert that a call is still connected.
-The sidebar-to-companion workflow has been checked in an authenticated meeting.
-For navigation outside the sidebar, open another window before leaving the call
-view. Teams updates may change the controls this integration recognizes.
+**Meet Now** stays in the window and renderer where you started it. The wrapper
+won't open an extra window automatically. Use **Teams > Return to Meeting Window**
+or **Cmd+Option+R** to bring the meeting tab forward. The wrapper treats a visible
+**Leave** control as the signal that you're in a call. It can't verify the audio
+connection or restore a meeting stage that Teams itself hasn't displayed.
+
+While **Leave** is visible, clicking an app in Teams' left sidebar opens it in a
+companion window with the same sign-in. Later sidebar clicks reuse that window.
+Keyboard shortcuts, search results, and other in-page navigation aren't redirected.
+The wrapper doesn't capture audio or video. Teams updates may change the controls
+it recognizes.
 
 ## Desktop preferences and shortcuts
 

@@ -223,8 +223,10 @@ function createTeamsWindow(show = true, state, options = {}) {
   window.getTeamsWebContents = () => visibleView.webContents;
   window.getAllTeamsWebContents = () => [teamsContents, ...[...views.values()].map(view => view.webContents)].filter(contents => !contents.isDestroyed());
   window.getTabViewCount = () => window.getAllTeamsWebContents().length;
-  window.getTabIdForWebContents = contents => [...views].find(([, view]) => view.webContents === contents)?.[0] ||
-    (contents === teamsContents && window.tabController?.model.active.kind === 'chat' ? window.tabController.model.activeId : null);
+  // A debounced call report can arrive after a dedicated view has taken focus.
+  window.getTabIdForWebContents = contents => contents === teamsContents
+    ? window.tabController?.primaryTabId
+    : [...views].find(([, view]) => view.webContents === contents)?.[0];
   const resizeView = () => {
     if (window.isDestroyed()) return;
     const [width, height] = window.getContentSize();
@@ -316,6 +318,7 @@ function start() {
   let quitNotice = null;
   let settings;
   let desktop = null;
+  let meetingWindows;
   const teamsWindows = new Set();
   let pendingWindows = {};
   let layoutTimer = null;
@@ -422,7 +425,9 @@ function start() {
           dialog.showMessageBoxSync(window, {
         type: 'question', title: 'Close Teams Window?',
         message: 'Close this Teams window?',
-        detail: 'Closing can end any call or unsaved work in this window. Call state is not detected.',
+        detail: meetingWindows.inCall(window)
+          ? 'Teams is showing the Leave control in this window. Closing it may end your call.'
+          : 'Closing can end any call or unsaved work in this window.',
         buttons: ['Cancel', 'Close Window'], defaultId: 0, cancelId: 0, noLink: true,
       }) !== 1) {
         event.preventDefault();
@@ -552,7 +557,7 @@ function start() {
       loadTeams(window);
       return window;
     };
-    const meetingWindows = configureMeetingWindows({
+    meetingWindows = configureMeetingWindows({
       openWindow: openTeamsWindow,
       reportError,
       findWindow: contents => [...teamsWindows].find(window => (window.getAllTeamsWebContents?.() || [window.webContents]).includes(contents)),

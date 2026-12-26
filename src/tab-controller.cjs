@@ -49,12 +49,13 @@ function installIPC() {
     c.publish();
   });
   ipcMain.on('tabs:activation-result', (event, id, ok) => {
-    const c = teams(event); if (!c || !c.pending || c.pending.id !== id) return;
+    const c = teams(event); if (!c || typeof id !== 'string' || c.pending?.id !== id) return;
     if (ok !== true) {
       const previous = c.pending.previous;
       if (c.model.tabs.some(tab => tab.id === previous)) {
         c.model.select(previous);
-        c.window.showTabView(c.model.active, c.model.active.url);
+        // Failed chat activation left the primary renderer untouched.
+        if (c.model.active.kind === 'view') c.window.showTabView(c.model.active, c.model.active.url);
       }
     }
     c.pending = null; c.publish();
@@ -69,11 +70,13 @@ function createTabController(window, { saved, onChange = () => {}, fixtureOrigin
   const contents = window.getPrimaryTeamsWebContents();
   const fixture = fixtureOrigin(fixtureOption);
   const model = new VirtualTabs(saved, { allowURL: url => !!fixture && fixtureOrigin(url) === fixture });
-  const c = { window, contents, model, fixture, pending: null, gesture: null };
+  const c = { window, contents, model, fixture, pending: null, gesture: null,
+    primaryTabId: model.active.kind === 'chat' ? model.activeId : null };
   controllers.add(c);
   let serialized = '';
   c.publish = () => {
     if (window.isDestroyed()) return;
+    if (model.active.kind === 'chat' && !c.pending) c.primaryTabId = model.activeId;
     const state = { tabs: model.tabs.map(t => ({ ...t })), activeId: model.activeId };
     window.webContents.send('tabbar:state', state);
     for (const target of window.getAllTeamsWebContents()) target.send('tabs:observe', state.tabs, target === contents ? 'chat' : 'view');
@@ -95,6 +98,17 @@ function createTabController(window, { saved, onChange = () => {}, fixtureOrigin
     contents.send('tabs:activate-chat', { ...tab });
     // Auth pages do not run the Teams integration. Do not navigate away from sign-in.
     if (!isTeamsURL(contents.getURL()) && !(fixture && fixtureOrigin(contents.getURL()) === fixture)) { c.pending = null; c.hint('Finish signing in before switching tabs.'); }
+    c.publish();
+  };
+  // The call already owns its renderer. A normal chat activation can click a
+  // different row or revert to the previous view if the sidebar disappeared.
+  c.revealMeeting = (id, sender) => {
+    const tab = model.tabs.find(t => t.id === id) ||
+      (sender === contents && model.tabs.find(t => t.kind === 'chat'));
+    if (!tab || sender.isDestroyed()) return;
+    c.pending = null;
+    model.select(tab.id);
+    window.showTabView(tab, tab.url);
     c.publish();
   };
   c.select = id => { const previous = model.activeId; if (id === previous || !model.tabs.some(t => t.id === id)) return; c.activate(model.select(id), previous); };

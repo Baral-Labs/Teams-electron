@@ -1,6 +1,6 @@
 {
   "name": "teams-desktop-wrapper",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "license": "GPL-3.0",
   "description": "Lightweight macOS Electron wrapper for Microsoft Teams with native tabs and default-browser external links",

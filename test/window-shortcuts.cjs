@@ -9,6 +9,7 @@ const { loadSettings } = require('../src/settings.cjs');
 let profile;
 let closeChoice = 1;
 let closePrompts = 0;
+let closeDetail;
 app.on('window-all-closed', () => {});
 app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 
@@ -36,6 +37,7 @@ async function run() {
     if (options.title === 'Repair Teams Preferences') return 0;
     assert.equal(options.title, 'Close Teams Window?');
     closePrompts++;
+    closeDetail = options.detail;
     return closeChoice;
   };
   dialog.showErrorBox = (title, message) => { throw new Error(`${title}: ${message}`); };
@@ -161,8 +163,15 @@ async function run() {
       { type: 'keyDown', key, meta: true, control: false, alt: false, shift: false });
     assert.equal(prevented, false, `Cmd+${key.toUpperCase()} must remain available to Teams`);
   }
+  await waitFor(() => !controller.pending);
+  // Exercise a different pathname, not just a hash change on the Teams home page.
+  await contents.executeJavaScript(`history.replaceState(null, '', '/v2/' + location.hash)`);
+  const chatURL = await contents.executeJavaScript('location.href');
+  await waitFor(() => controller.model.active.url === chatURL);
   press('T', ['meta']);
-  await waitFor(() => controller.model.tabs.length === 4);
+  await waitFor(() => controller.model.tabs.length === 4 && !controller.pending && !contents.isLoading());
+  assert.equal(contents.getURL(), chatURL, 'Cmd+T must leave the current chat URL alone');
+  assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce, 'Cmd+T must not reload Teams');
   assert.equal(main.getTabViewCount(), 1, 'Cmd+T must reuse the primary chat view');
   assert.equal(controller.model.active.kind, 'chat');
   const newId = controller.model.activeId;
@@ -176,14 +185,49 @@ async function run() {
   press('W', ['meta']);
   await waitFor(() => controller.model.tabs.length === 3);
   assert.equal(main.getTabViewCount(), 1);
+  await waitFor(() => !controller.pending);
+  const beforeReopen = contents.getURL();
   press('T', ['meta', 'shift']);
   await waitFor(() => controller.model.tabs.length === 4 && controller.model.activeId === newId);
   assert.equal(main.getTabViewCount(), 1);
   assert.equal(loadSettings(profile).tabs.tabs.length, 4);
+  await waitFor(() => !controller.pending);
+  assert.equal(contents.getURL(), beforeReopen, 'Reopening a blank tab must not navigate');
+  assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce);
+  const returnToMeeting = Menu.getApplicationMenu().getMenuItemById('return-to-meeting');
+  const dockReturn = () => app.dock.getMenu().items.find(item => item.label === 'Return to Meeting Window');
+  assert.equal(returnToMeeting.enabled, false);
   const previous = controller.model.activeId;
   const absent = controller.model.open({ title: 'Absent', chatKey: 'absent', url: 'https://teams.cloud.microsoft/missing' });
   controller.model.select(previous); controller.publish();
   await contents.executeJavaScript(`const h = document.createElement('button'); h.id = 'hangup-button'; h.textContent = 'Leave'; document.body.append(h)`);
+  await waitFor(() => returnToMeeting.enabled);
+  assert.equal(dockReturn().enabled, true);
+  assert.equal(BrowserWindow.getAllWindows().length, 1, 'Meet Now must not open a window');
+  assert.equal(main.getTabViewCount(), 1, 'Meet Now must keep the primary renderer');
+  // Simulate Teams unmounting its chat list during the meeting.
+  await contents.executeJavaScript(`window.chatList = document.querySelector('[data-tid=chat-list]'); window.chatList.remove()`);
+  controller.open({ kind: 'view', chatKey: 'app:copilot-app', title: 'Copilot', url: controller.homeURL() });
+  const otherView = controller.model.activeId;
+  assert.notEqual(main.getTeamsWebContents(), contents);
+  main.hide();
+  returnToMeeting.click(returnToMeeting, main, {});
+  assert.equal(controller.pending, null, 'Returning to the meeting must not trigger chat activation');
+  await waitFor(() => main.isVisible());
+  assert.equal(controller.model.activeId, previous, 'Return must reveal the existing meeting without looking up a chat row');
+  assert.equal(main.getTeamsWebContents(), contents);
+  await contents.executeJavaScript(`document.getElementById('hangup-button').hidden = true`);
+  await waitFor(() => !returnToMeeting.enabled);
+  // Switch before the debounced Leave report arrives from the hidden primary view.
+  await contents.executeJavaScript(`document.getElementById('hangup-button').hidden = false`);
+  controller.select(otherView);
+  await waitFor(() => returnToMeeting.enabled);
+  returnToMeeting.click(returnToMeeting, main, {});
+  assert.equal(controller.model.activeId, previous);
+  assert.equal(main.getTeamsWebContents(), contents);
+  assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce);
+  controller.command('close', otherView);
+  await contents.executeJavaScript(`document.querySelector('main').append(window.chatList)`);
   await main.webContents.executeJavaScript(`document.querySelector('[data-id="${absent.id}"]').click()`);
   await waitFor(async () => await main.webContents.executeJavaScript('!document.getElementById("hint").hidden'));
   await waitFor(() => controller.pending === null);
@@ -191,6 +235,8 @@ async function run() {
   assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce);
   assert.equal(await contents.executeJavaScript('!!document.getElementById("hangup-button")'), true);
   await contents.executeJavaScript('document.getElementById("hangup-button").remove()');
+  await waitFor(() => !returnToMeeting.enabled);
+  assert.equal(dockReturn().enabled, false);
   controller.command('close-others', sarah.id);
   await waitFor(async () => controller.model.tabs.length === 1 && await contents.executeJavaScript('location.hash') === '#sarah');
   assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce);
@@ -354,7 +400,6 @@ async function run() {
   await waitFor(() => diagnostics.isDestroyed());
   app.getAppMetrics = originalGetAppMetrics;
 
-  const returnToMeeting = Menu.getApplicationMenu().getMenuItemById('return-to-meeting');
   assert.equal(returnToMeeting.enabled, false);
   const clickChat = `document.querySelector('[data-tid="app-bar-wrapper"] button span').click()`;
   await main.getTeamsWebContents().executeJavaScript(clickChat);
@@ -404,6 +449,7 @@ async function run() {
     ), ['live', 'live']);
     await main.getTeamsWebContents().executeJavaScript(`document.getElementById('hangup-button').remove();
       window.testStream.getTracks().forEach(track => track.stop());`);
+    await waitFor(() => !returnToMeeting.enabled);
     await main.getTeamsWebContents().executeJavaScript(clickChat);
     assert.equal(await main.getTeamsWebContents().executeJavaScript('window.selectedApp'), 'chat');
     assert.equal(BrowserWindow.getAllWindows().length, 1, 'Navigation must resume after leaving the meeting view');
@@ -429,16 +475,22 @@ async function run() {
   await waitFor(() => viewCompanion.isDestroyed());
   controller.command('force-close', meetingTab);
   await waitFor(() => meetingView.isDestroyed());
+  await waitFor(() => !returnToMeeting.enabled);
 
   newWindow.click(newWindow, main, {});
   await waitFor(() => BrowserWindow.getAllWindows().length === 2);
   const secondary = BrowserWindow.getAllWindows().find((item) => item !== main);
   await waitFor(() => !secondary.getTeamsWebContents().isLoading());
+  const secondaryPrimary = secondary.getPrimaryTeamsWebContents();
+  await secondaryPrimary.executeJavaScript(`document.body.insertAdjacentHTML('beforeend', '<button id="hangup-button">Leave</button>')`);
+  await waitFor(() => returnToMeeting.enabled);
   closeChoice = 0;
   secondary.close();
+  assert.match(closeDetail, /Leave control/, 'Warn specifically about the detected meeting');
+  await secondaryPrimary.executeJavaScript(`document.getElementById('hangup-button').hidden = true`);
+  await waitFor(() => !returnToMeeting.enabled);
   assert.equal(secondary.isDestroyed(), false, 'Cancel must preserve the window');
   closeChoice = 1;
-  const secondaryPrimary = secondary.getPrimaryTeamsWebContents();
   const secondaryChatId = secondary.tabController.model.activeId;
   secondary.tabController.open({ kind: 'view', chatKey: 'app:copilot-app', title: 'Copilot', url: secondary.tabController.homeURL() });
   const secondaryTabId = secondary.tabController.model.activeId;
