@@ -55,6 +55,22 @@ function openExternal(url) {
   shell.openExternal(url).catch((error) => reportError('Could not open link', error));
 }
 
+function confirmActiveMeetingNavigation(contents, meetingWindows, action = 'navigate') {
+  const protectedMeeting = action === 'reload'
+    ? meetingWindows?.protects?.(contents)
+    : meetingWindows?.protectsActive?.(contents);
+  if (!protectedMeeting) return true;
+  const window = BrowserWindow.fromWebContents(contents);
+  const prompt = {
+    type: 'question', title: 'Leave Teams Meeting?',
+    message: action === 'reload' ? 'Reload the active Teams meeting?' : 'Navigate away from the active Teams meeting?',
+    detail: 'The meeting stage may be interrupted.',
+    buttons: ['Cancel', action === 'reload' ? 'Reload' : 'Continue'],
+    defaultId: 0, cancelId: 0, noLink: true,
+  };
+  return (window ? dialog.showMessageBoxSync(window, prompt) : dialog.showMessageBoxSync(prompt)) === 1;
+}
+
 function configureWebContents(contents, options = {}) {
   contents.setUserAgent(browserUserAgent(contents.session.getUserAgent()));
   contents.on('before-input-event', (event, input) => {
@@ -64,26 +80,47 @@ function configureWebContents(contents, options = {}) {
     event.preventDefault();
     if (!input.isAutoRepeat) app.quit();
   });
+  contents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || !input.meta || input.control || input.alt ||
+        input.key.toLowerCase() !== 'r' || !options.meetingWindows?.protects?.(contents)) return;
+    event.preventDefault();
+    if (confirmActiveMeetingNavigation(contents, options.meetingWindows, 'reload')) {
+      if (input.shift) contents.reloadIgnoringCache();
+      else contents.reload();
+    }
+  });
   const launch = options.openExternal || openExternal;
   const blocked = options.onBlocked || reportBlockedLink;
   const fixture = fixtureOrigin(options.fixtureOrigin);
-  const route = (event) => {
+  const route = (event, redirect = false) => {
     if (!event.isMainFrame) return;
     if (fixture && fixtureOrigin(event.url) === fixture) return;
     const action = classifyURL(event.url);
+    // External links already route through the system browser. Only an active
+    // Teams stage needs protection from a top-level Teams navigation; auth and
+    // prejoin flows are deliberately not records yet.
+    if (!redirect && action === 'internal' && isTeamsURL(event.url) &&
+        !confirmActiveMeetingNavigation(contents, options.meetingWindows)) {
+      event.preventDefault();
+      return;
+    }
     if (action === 'internal') return;
     event.preventDefault();
     if (action === 'external') launch(event.url);
     else blocked(event.url);
   };
-  contents.on('will-navigate', route);
-  contents.on('will-redirect', route);
+  contents.on('will-navigate', event => route(event));
+  contents.on('will-redirect', event => route(event, true));
   contents.on('will-prevent-unload', (event) => {
     if (options.allowUnload && options.allowUnload()) event.preventDefault();
   });
   contents.on('will-attach-webview', (event) => event.preventDefault());
   configurePopups(contents, {
-    webPreferences: WEB_PREFERENCES, launch, blocked, onCreated: options.onPopupCreated,
+    webPreferences: WEB_PREFERENCES, launch, blocked,
+    onCreated: (popup, details) => {
+      options.meetingWindows?.popupCreated?.(details);
+      options.onPopupCreated?.(popup);
+    },
   });
 }
 
@@ -196,6 +233,9 @@ function createTeamsWindow(show = true, state, options = {}) {
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true,
       preload: join(__dirname, 'tabbar-preload.cjs') },
   }); } finally { creatingShell = false; }
+  // Consumers that create the tab controller immediately after this helper
+  // must see the meeting API first.
+  if (options.meetingWindows) window.meetingWindows = options.meetingWindows;
   const fixture = fixtureOrigin(options.fixtureOrigin);
   const views = new Map();
   let visibleView;
@@ -513,8 +553,10 @@ function start() {
   });
   app.on('browser-window-created', (_event, window) => {
     if (isCreatingShell()) return;
+    window.meetingWindows = meetingWindows;
     configureWebContents(window.webContents, {
       allowUnload: () => quitting,
+      meetingWindows,
       onPopupCreated: popup => rememberWindow.set(popup, trackTeamsWindow(popup)),
     });
   });
@@ -547,6 +589,7 @@ function start() {
       const key = String(nextWindowNumber);
       const window = createTeamsWindow(true, settings.windows[key], {
         allowUnload: () => quitting,
+        meetingWindows,
         onPopupCreated: popup => rememberWindow.set(popup, trackTeamsWindow(popup)),
       });
       createTabController(window, { saved: key === '1' ? settings.tabs : null,
@@ -564,6 +607,7 @@ function start() {
       onChange: () => {
         const item = Menu.getApplicationMenu()?.getMenuItemById('return-to-meeting');
         if (item) item.enabled = meetingWindows.hasMeeting();
+        for (const window of teamsWindows) window.tabController?.publishMeeting?.();
         desktop?.refresh();
       },
     });
@@ -584,10 +628,15 @@ function start() {
     };
     const tabCommand = action => {
       const window = BrowserWindow.getFocusedWindow();
+      if (action === 'reload' || action === 'hard-reload') {
+        const contents = window?.getTeamsWebContents?.() || window?.webContents;
+        if (!contents || !confirmActiveMeetingNavigation(contents, meetingWindows, 'reload')) return;
+        if (action === 'reload') contents.reload();
+        else contents.reloadIgnoringCache();
+        return;
+      }
       if (window?.tabController) window.tabController.command(action);
       else if (action === 'close-window-or-tab') window?.close();
-      else if (action === 'reload') window?.webContents.reload();
-      else if (action === 'hard-reload') window?.webContents.reloadIgnoringCache();
     };
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { label: 'Teams-electron', submenu: [

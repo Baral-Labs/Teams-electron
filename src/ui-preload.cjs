@@ -7,4 +7,5 @@ contextBridge.exposeInMainWorld('desktop', {
   requestMedia: () => ipcRenderer.invoke('desktop:request-media'),
   testNotification: () => ipcRenderer.invoke('desktop:test-notification'),
   diagnostics: () => ipcRenderer.invoke('desktop:diagnostics'),
+  meetingDiagnostics: () => ipcRenderer.invoke('desktop:meeting-diagnostics'),
 });

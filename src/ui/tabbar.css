@@ -1,5 +1,5 @@
-:root { color-scheme: light dark; font: 12px -apple-system, BlinkMacSystemFont, sans-serif; --bg: #f5f4f1; --active: #fff; --border: #deddd9; --text: #454440; --hover: #e9e8e4; }
-@media (prefers-color-scheme: dark) { :root { --bg: #242424; --active: #353535; --border: #414141; --text: #deddd9; --hover: #3a3a3a; } }
+:root { color-scheme: light dark; font: 12px -apple-system, BlinkMacSystemFont, sans-serif; --bg: #f5f4f1; --active: #fff; --border: #deddd9; --text: #454440; --hover: #e9e8e4; --meeting: #e7eefc; --meeting-text: #315a9e; }
+@media (prefers-color-scheme: dark) { :root { --bg: #242424; --active: #353535; --border: #414141; --text: #deddd9; --hover: #3a3a3a; --meeting: #29436d; --meeting-text: #d7e5ff; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); }
 #bar { height: 38px; display: flex; align-items: center; gap: 3px; border-bottom: 1px solid var(--border); -webkit-app-region: drag; }
@@ -7,6 +7,8 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 nav { display: flex; flex: none; gap: 1px; }
 button { font: inherit; color: inherit; border: 0; background: transparent; cursor: pointer; -webkit-app-region: no-drag; }
 nav button, #new { height: 26px; width: 25px; border-radius: 5px; font-size: 19px; line-height: 20px; }
+#meeting { flex: none; height: 25px; max-width: 142px; padding: 0 9px; border: 1px solid color-mix(in srgb, var(--meeting-text) 28%, transparent); border-radius: 13px; background: var(--meeting); color: var(--meeting-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; -webkit-app-region: no-drag; }
+#meeting:hover, #meeting:focus-visible { background: color-mix(in srgb, var(--meeting) 82%, var(--meeting-text)); }
 button:hover { background: var(--hover); }
 #tabs { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; align-self: stretch; -webkit-app-region: drag; }
 #tabs::-webkit-scrollbar { display: none; }
@@ -18,6 +20,6 @@ button:hover { background: var(--hover); }
 .pin { font-size: 10px; opacity: .7; }
 .close { width: 20px; height: 20px; border-radius: 4px; font-size: 16px; opacity: 0; }
 .tab:hover .close, .tab.active .close, .close:focus-visible { opacity: .7; }
-#hint, #quit { padding: 5px 9px; margin-right: 8px; border-radius: 12px; background: var(--hover); white-space: nowrap; font-size: 11px; }
+#hint, #quit { max-width: 180px; overflow: hidden; text-overflow: ellipsis; padding: 5px 9px; margin-right: 8px; border-radius: 12px; background: var(--hover); white-space: nowrap; font-size: 11px; }
 #quit { color: #b56226; }
 [hidden] { display: none !important; }

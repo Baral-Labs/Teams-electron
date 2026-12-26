@@ -1,4 +1,4 @@
-const { app, ipcMain, Menu } = require('electron');
+const { app, dialog, ipcMain, Menu } = require('electron');
 const { pathToFileURL } = require('node:url');
 const { join } = require('node:path');
 const { TEAMS_URL, isTeamsURL, fixtureOrigin } = require('./policy.cjs');
@@ -18,7 +18,13 @@ function installIPC() {
       (c.fixture && fixtureOrigin(event.senderFrame.url) === c.fixture)));
   const teams = event => { const c = teamsAny(event); return c?.window.getTeamsWebContents() === event.sender ? c : null; };
   ipcMain.on('tabbar:ready', event => shell(event)?.publish());
-  ipcMain.on('tabbar:action', (event, action, id) => shell(event)?.command(action, id));
+  ipcMain.on('tabbar:action', (event, action, id) => {
+    const c = shell(event);
+    if (!c || typeof action !== 'string' || action.length > 64 ||
+        (id !== undefined && (typeof id !== 'string' || id.length > 100))) return;
+    if (action === 'return-meeting' && id !== 'meeting') return;
+    c.command(action, id);
+  });
   ipcMain.on('tabs:gesture-start', event => {
     const c = teams(event); if (c) c.gesture = { id: c.model.activeId, tab: { ...c.model.active }, time: Date.now() };
   });
@@ -74,15 +80,52 @@ function createTabController(window, { saved, onChange = () => {}, fixtureOrigin
     primaryTabId: model.active.kind === 'chat' ? model.activeId : null };
   controllers.add(c);
   let serialized = '';
+  const foreground = new WeakMap();
+  c.meetingStatus = () => {
+    const status = window.meetingWindows?.status?.();
+    return status === 'active' || status === 'recovery' ? status : '';
+  };
+  c.protects = target => !!target && !target.isDestroyed() && window.meetingWindows?.protects?.(target) === true;
+  c.contentsForTab = id => window.getAllTeamsWebContents().find(target =>
+    (window.getTabIdForWebContents?.(target) || (target === contents ? c.primaryTabId : null)) === id);
+  c.primaryChatTab = () => model.tabs.find(tab => tab.id === c.primaryTabId && tab.kind === 'chat');
+  c.primaryCallProtected = () => !!c.primaryChatTab() && c.protects(contents);
+  c.protectedPrimaryTab = id => id === c.primaryTabId && c.primaryCallProtected();
+  c.protectedTab = id => c.protects(c.contentsForTab(id));
+  c.confirmProtectedTabs = ids => {
+    if (!ids.some(c.protectedTab)) return true;
+    return dialog.showMessageBoxSync(window, {
+      type: 'warning', title: 'Close Meeting Tab?', message: 'Close this meeting tab?',
+      detail: 'Closing this tab may end your meeting.',
+      buttons: ['Cancel', 'Close Tab'], defaultId: 0, cancelId: 0, noLink: true,
+    }) === 1;
+  };
+  c.blockChatSwitch = tab => {
+    if (!tab || tab.kind !== 'chat' || !c.primaryCallProtected()) return false;
+    c.revealMeeting(c.primaryTabId, contents);
+    if (tab.id !== c.primaryTabId) c.hint('Return to the meeting before switching chats.');
+    return true;
+  };
+  c.publishForeground = (target, force = false) => {
+    if (!target || target.isDestroyed()) return;
+    const visible = target === window.getTeamsWebContents();
+    if (!force && foreground.get(target) === visible) return;
+    foreground.set(target, visible);
+    target.send('tabs:foreground', visible);
+  };
   c.publish = () => {
     if (window.isDestroyed()) return;
     if (model.active.kind === 'chat' && !c.pending) c.primaryTabId = model.activeId;
-    const state = { tabs: model.tabs.map(t => ({ ...t })), activeId: model.activeId };
+    const state = { tabs: model.tabs.map(t => ({ ...t })), activeId: model.activeId, meeting: c.meetingStatus() };
     window.webContents.send('tabbar:state', state);
-    for (const target of window.getAllTeamsWebContents()) target.send('tabs:observe', state.tabs, target === contents ? 'chat' : 'view');
+    for (const target of window.getAllTeamsWebContents()) {
+      target.send('tabs:observe', state.tabs, target === contents ? 'chat' : 'view');
+      c.publishForeground(target);
+    }
     const value = JSON.stringify(model.serialize());
     if (value !== serialized) { serialized = value; onChange(model.serialize()); }
   };
+  c.publishMeeting = () => c.publish();
   c.hint = message => { if (!window.isDestroyed()) window.webContents.send('tabbar:hint', message); };
   c.homeURL = () => {
     const current = contents.getURL();
@@ -111,46 +154,134 @@ function createTabController(window, { saved, onChange = () => {}, fixtureOrigin
     window.showTabView(tab, tab.url);
     c.publish();
   };
-  c.select = id => { const previous = model.activeId; if (id === previous || !model.tabs.some(t => t.id === id)) return; c.activate(model.select(id), previous); };
-  c.open = (data, deduplicate = false) => { const previous = model.activeId; const tab = model.open(data, { deduplicate }); if (tab.id !== previous) c.activate(tab, previous); else c.publish(); };
+  c.activateAfterClose = previous => {
+    if (previous === model.activeId) { c.publish(); return; }
+    // Removing the visible dedicated view can otherwise make an unrelated
+    // virtual chat active. The protected primary already owns its renderer.
+    if (model.active.kind === 'chat' && c.primaryCallProtected()) {
+      c.revealMeeting(c.primaryTabId, contents);
+      return;
+    }
+    c.activate(model.active, previous);
+  };
+  c.select = id => {
+    const previous = model.activeId;
+    const tab = model.tabs.find(item => item.id === id);
+    if (!tab || id === previous || c.blockChatSwitch(tab)) return;
+    c.activate(model.select(id), previous);
+  };
+  c.open = (data, deduplicate = false) => {
+    const view = data?.kind === 'view' || (typeof data?.chatKey === 'string' && data.chatKey.startsWith('app:'));
+    if (!view && c.primaryCallProtected()) {
+      c.revealMeeting(c.primaryTabId, contents);
+      c.hint('Return to the meeting before switching chats.');
+      return;
+    }
+    const previous = model.activeId;
+    const tab = model.open(data, { deduplicate });
+    if (tab.id !== previous) c.activate(tab, previous); else c.publish();
+  };
   c.command = (action, id) => {
     const tab = model.tabs.find(t => t.id === id);
     const previous = model.activeId;
     switch (action) {
       case 'new': c.open({ kind: 'chat' }); return;
       case 'select': c.select(id); return;
-      case 'close': { const closed = id || previous; if (model.close(closed)) { window.removeTabView(closed); if (previous !== model.activeId) c.activate(model.active, previous); else c.publish(); } return; }
+      case 'return-meeting':
+        if (id === 'meeting' && c.meetingStatus()) window.meetingWindows?.focusMeeting?.();
+        return;
+      case 'close': {
+        const closed = id || previous;
+        if (c.protectedPrimaryTab(closed)) {
+          c.hint('Return to the meeting before closing this tab.');
+          return;
+        }
+        if (!c.confirmProtectedTabs([closed])) {
+          return;
+        }
+        if (model.close(closed)) { window.removeTabView(closed); c.activateAfterClose(previous); }
+        return;
+      }
       case 'close-window-or-tab':
+        // Window close owns its confirmation. Prompting here as well makes a
+        // secondary window ask twice for the same close operation.
         if (model.tabs.length === 1) window.close();
-        else c.command('close', previous);
+        else c.command('close', id || previous);
         return;
       case 'pin': if (tab) { model.pin(id, !tab.pinned); c.publish(); } return;
       case 'duplicate': if (tab) c.open({ ...tab, pinned: false }); return;
-      case 'force-close': if (model.close(id, true)) { window.removeTabView(id); if (previous !== model.activeId) c.activate(model.active, previous); else c.publish(); } return;
+      case 'force-close': {
+        const closed = id || previous;
+        if (c.protectedPrimaryTab(closed)) {
+          c.hint('Return to the meeting before closing this tab.');
+          return;
+        }
+        if (!c.confirmProtectedTabs([closed])) {
+          return;
+        }
+        if (model.close(closed, true)) { window.removeTabView(closed); c.activateAfterClose(previous); }
+        return;
+      }
       case 'close-others':
         if (!tab) return;
-        for (const other of [...model.tabs]) if (other.id !== id && !other.pinned && model.close(other.id)) window.removeTabView(other.id);
+        if (tab.kind === 'chat' && c.primaryCallProtected()) {
+          c.revealMeeting(c.primaryTabId, contents);
+          if (tab.id !== c.primaryTabId) {
+            c.hint('Return to the meeting before switching chats.');
+            return;
+          }
+        }
+        {
+          const closing = model.tabs.filter(other => other.id !== id && !other.pinned);
+          if (closing.some(other => c.protectedPrimaryTab(other.id))) {
+            c.hint('Return to the meeting before closing this tab.');
+            return;
+          }
+          if (!c.confirmProtectedTabs(closing.map(other => other.id))) {
+            return;
+          }
+          for (const other of closing) if (model.close(other.id)) window.removeTabView(other.id);
+        }
         model.select(id);
-        if (previous !== id) c.activate(model.active, previous); else c.publish();
+        c.activateAfterClose(previous);
         return;
-      case 'reopen': { const reopened = model.reopen(); if (reopened) c.activate(reopened, previous); return; }
-      case 'back': { const active = window.getTeamsWebContents(); if (active.navigationHistory.canGoBack()) active.navigationHistory.goBack(); return; }
-      case 'forward': { const active = window.getTeamsWebContents(); if (active.navigationHistory.canGoForward()) active.navigationHistory.goForward(); return; }
-      case 'reload': window.getTeamsWebContents().reload(); return;
-      case 'hard-reload': window.getTeamsWebContents().reloadIgnoringCache(); return;
+      case 'reopen': {
+        const reopening = model.closedStack.at(-1);
+        if (c.blockChatSwitch(reopening)) return;
+        const reopened = model.reopen(); if (reopened) c.activate(reopened, previous); return;
+      }
+      case 'back': {
+        const active = window.getTeamsWebContents();
+        if (!c.protects(active) && active.navigationHistory.canGoBack()) active.navigationHistory.goBack();
+        return;
+      }
+      case 'forward': {
+        const active = window.getTeamsWebContents();
+        if (!c.protects(active) && active.navigationHistory.canGoForward()) active.navigationHistory.goForward();
+        return;
+      }
+      case 'reload': { const active = window.getTeamsWebContents(); if (!c.protects(active)) active.reload(); return; }
+      case 'hard-reload': { const active = window.getTeamsWebContents(); if (!c.protects(active)) active.reloadIgnoringCache(); return; }
       case 'context':
         if (!tab) return;
         Menu.buildFromTemplate([
           { label: tab.pinned ? 'Unpin Tab' : 'Pin Tab', click: () => c.command('pin', id) },
           { label: 'Duplicate Tab', click: () => c.command('duplicate', id) },
           { type: 'separator' },
-          { label: 'Close Tab', click: () => model.tabs.length === 1 ? window.close() : c.command('force-close', id) },
+          { label: 'Close Tab', click: () => model.tabs.length === 1
+            ? c.command('close-window-or-tab', id) : c.command('force-close', id) },
           { label: 'Close Other Tabs', click: () => c.command('close-others', id) },
           { label: 'Reopen Closed Tab', enabled: !!model.closedStack.length, click: () => c.command('reopen') },
         ]).popup({ window }); return;
       default:
-        if (/^jump-[1-9]$/.test(action)) { const target = model.jump(Number(action.at(-1))); if (target?.id !== previous) c.activate(target, previous); }
-        else if (action === 'next' || action === 'previous') { const target = model.cycle(action === 'next' ? 1 : -1); if (target.id !== previous) c.activate(target, previous); }
+        if (/^jump-[1-9]$/.test(action)) {
+          const target = model.tabs[Number(action.at(-1)) === 9 ? model.tabs.length - 1 : Number(action.at(-1)) - 1];
+          if (target) c.select(target.id);
+        } else if (action === 'next' || action === 'previous') {
+          const index = model.tabs.findIndex(item => item.id === previous);
+          const target = model.tabs[(index + (action === 'next' ? 1 : -1) + model.tabs.length) % model.tabs.length];
+          if (target) c.select(target.id);
+        }
     }
   };
   const keyHandler = (event, input) => {
@@ -172,7 +303,11 @@ function createTabController(window, { saved, onChange = () => {}, fixtureOrigin
   window.webContents.on('before-input-event', keyHandler);
   const attach = target => {
     target.on('before-input-event', (event, input) => { if (input.key.toLowerCase() !== 'q') keyHandler(event, input); });
-    target.on('did-finish-load', () => { if (target === contents && model.active.kind === 'chat') c.pending = null; c.publish(); });
+    target.on('did-finish-load', () => {
+      if (target === contents && model.active.kind === 'chat') c.pending = null;
+      c.publishForeground(target, true);
+      c.publish();
+    });
   };
   attach(contents);
   window.on('teams-view-created', attach);

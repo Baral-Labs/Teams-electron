@@ -14,8 +14,8 @@ xattr -rd com.apple.quarantine /Applications/Teams.app
 
 ## Tabs and shortcuts
 
-- **Chats (single renderer):** Single-click a chat to switch in the active tab. Double-click, **Cmd+Click**, or middle-click a chat to open it in a new virtual tab. **Cmd+T** or **+** also opens a lightweight chat tab on the primary view without spawning an extra renderer.
-- **Sidebar apps (dedicated views):** **Cmd+Click** or middle-click any app in Teams' left sidebar (Copilot, Loop, Calendar, Teams) to open it in its own view so your Chat sidebar stays mounted and clickable. Closing that tab destroys its renderer and frees its memory.
+- **Chats (virtual, shared primary renderer):** Single-click a chat to switch in the active tab. Double-click, **Cmd+Click**, or middle-click a chat to open it in another virtual tab. **Cmd+T** or **+** also opens a lightweight chat tab on the primary view without spawning an extra renderer. Chat tabs share that one primary renderer, so they are not independent pages or calls.
+- **Sidebar apps (dedicated views):** **Cmd+Click** or middle-click any app in Teams' left sidebar (Copilot, Loop, Calendar, Teams) to open it as a dedicated tab with its own view/renderer in the same window, hidden while another tab is shown, so your Chat sidebar stays mounted and clickable. Closing that tab destroys its renderer and frees its memory.
 - **Shortcuts:** **Cmd+1-9** jump to tabs, **Cmd+Shift+[ / ]** and **Ctrl+Tab** cycle tabs, **Cmd+Shift+T** reopens a closed tab, **Cmd+W** closes the active tab (or hides the main window when one tab remains), and **Cmd+N** opens another Teams window. Teams' own **Cmd+E**, **Cmd+K**, and **Cmd+G** shortcuts stay untouched.
 
 ## Run from source
@@ -58,30 +58,41 @@ or forward, and **Cmd+R / Cmd+Shift+R** reloads. Right-click a tab to pin,
 unpin, duplicate, or close tabs. Pinned tabs stay on the left and cannot be
 closed with plain Cmd+W. Teams' Cmd+E, Cmd+K, and Cmd+G remain available.
 
-Tabs are virtual: one Teams renderer and one live view are shared within each
-numbered window. They are not independent browser pages or independent calls.
-The primary window's open tabs (up to 15), titles, Teams URLs, and pin state are
-saved in local wrapper preferences and restored on restart. This can include chat
+Tabs are hybrid within each numbered window. Chat tabs are virtual over the
+one shared primary renderer: switching clicks the matching sidebar row in the
+same Teams page when possible, without reloading. Sidebar-app tabs are
+dedicated views, each with its own renderer in that window. The primary
+window's open tabs (up to 15), titles, Teams URLs, and pin state are saved in
+local wrapper preferences and restored on restart. This can include chat
 names and identifiers; no tab information is uploaded by the wrapper. Teams
 may change its sidebar markup, which can affect row detection and unread dots.
-Use another numbered window when you need an independent view or call.
+Use another numbered window when you need a separate renderer.
 
 Use **Teams** (the menu next to View) **> New Teams Window** or **Cmd+N**
 to open another window with the same sign-in. Keep a call in one window and
 open chat in the other; use the **Window** menu to switch between numbered
 windows. The wrapper does not move an existing call into a different renderer.
 
-**Meet Now** stays in the window and renderer where you started it. The wrapper
-won't open an extra window automatically. Use **Teams > Return to Meeting Window**
-or **Cmd+Option+R** to bring the meeting tab forward. The wrapper treats a visible
-**Leave** control as the signal that you're in a call. It can't verify the audio
-connection or restore a meeting stage that Teams itself hasn't displayed.
+### Meetings in 0.5.0: handling and limits
 
-While **Leave** is visible, clicking an app in Teams' left sidebar opens it in a
-companion window with the same sign-in. Later sidebar clicks reuse that window.
-Keyboard shortcuts, search results, and other in-page navigation aren't redirected.
-The wrapper doesn't capture audio or video. Teams updates may change the controls
-it recognizes.
+Recovery help only; it cannot create a call or guarantee a stage. Only a
+trusted click on a visible, enabled English **Meet now** starts pending
+recovery (notice after ~2.5s, expires after 3 minutes). **Find meeting**
+restores the exact window/tab/view and reveals Teams' **Join**, **Join now**,
+or **Return to meeting** control: scrolling to and focusing it, never clicking
+it. It never focuses **Leave** or the **In this call** participant indicator.
+When **Leave** shows live, **Return to meeting** simply reveals that
+window/tab/view.
+
+Without a native control, **Open chat in new window** opens a companion at
+the saved chat route if available, otherwise in a clean Teams window, leaving
+the origin untouched; it never auto-joins. Protected renderers block
+chat/tab switching and reloads while live or pending; use **Cmd+N** separately.
+
+A trusted intent may use a dedicated meeting slot, but the global popup cap
+remains **FOUR** even with the dedicated slot; an existing meeting popup is
+focused, not duplicated. Detection is English/DOM-only and **Leave** proves
+no audio/video, so other languages or Teams changes may defeat it.
 
 ## Desktop preferences and shortcuts
 
@@ -107,7 +118,16 @@ menu remains available either way.
 It samples every two seconds only after **Start Monitoring**, pauses while
 hidden, and stops when closed. Samples remain in that window; nothing is
 persisted or uploaded. Summed resident memory includes shared pages and differs
-from Activity Monitor's footprint.
+from Activity Monitor's footprint. The same samples show local, in-memory
+meeting counters (reset on restart), which count wrapper decisions and DOM
+sightings only — not successful joins, ringing, or audio: `intents` trusted
+Meet now clicks recorded; `intentCancelled` intents cancelled by navigation,
+destruction, or a newer intent before a popup used them; `intentExpired`
+intents whose popup was not taken within 15 seconds; `popupAllowed` intent
+popups allowed within the global popup cap of FOUR; `popupFocused` blocked
+intent popups that refocused an existing meeting popup; `popupBlocked`
+intent popups blocked or failed with nothing to focus; `stageSeen` renderers
+first seen live (once per renderer).
 
 If preferences are damaged, startup offers to reset only wrapper preferences
 or quit. Reset preserves the damaged file as `settings.damaged-*.json` in the
@@ -147,8 +167,9 @@ this wrapper is unofficial and is not affiliated with or endorsed by Microsoft.
 - Microsoft sign-in pages and sign-in popups stay inside the app so cookies and
   authentication callbacks work. Blank authentication popups are permitted only
   from Teams or Microsoft sign-in pages. Popup windows have the same navigation rules.
-  Sign-in is limited to one popup globally, while Teams popups are limited
-  separately per originating window, with four web-created popups total.
+  Sign-in is limited to one popup globally, while Teams popups share a
+  global cap of FOUR web-created popups total, even when a pending trusted
+  Meet now intent uses the dedicated meeting slot (see Meetings above).
   Teams popups preserve requested dimensions. Repeated requests and nested
   popup chains cannot bypass the creation limits.
   The **New Teams Window** command is not subject to these limits.
@@ -222,6 +243,8 @@ installed app to receive Chromium security fixes.
 npm test
 npm run test:electron
 npm run test:live
+npm run test:meetings
+npm run bench
 npm run pack && npm run test:packaged
 ```
 
@@ -233,6 +256,17 @@ It cannot verify an authenticated account or an organization's sign-in policy.
 The packaged check launches the built app with a disposable profile and a
 temporary loopback-only diagnostic endpoint, checks startup and renderer
 isolation, then closes it and removes the profile. It does not use your sign-in.
+`npm run test:meetings` runs the instant-meeting, meeting-recovery, and
+performance Electron tests against local/mock fixtures: trusted vs. synthetic
+Meet now clicks, **Find meeting** revealing (never clicking) native **Join**,
+live-vs.-recovery priority, the explicit chat-reopen request, the dedicated
+meeting popup slot within the FOUR-popup cap, and call-time reporting
+throttles. `npm run bench` runs a
+synthetic loopback workload (180-row sidebar, 10 virtual chats sharing the
+primary renderer, 2 dedicated views, timed DOM mutations, canvas-capture
+video, and a simulated hang-up button; 2-second warm-up, 8-second sample) and
+reports local fixture CPU/memory. Neither uses a real account or call, and
+bench figures are not measured real-call data.
 
 ## License
 

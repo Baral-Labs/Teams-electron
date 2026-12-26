@@ -1,6 +1,6 @@
 {
   "name": "teams-desktop-wrapper",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "private": true,
   "license": "GPL-3.0",
   "description": "Lightweight macOS Electron wrapper for Microsoft Teams with native tabs and default-browser external links",
@@ -13,6 +13,8 @@
     "test:electron": "electron test/smoke.cjs && electron test/window-shortcuts.cjs",
     "test:live": "electron test/live.cjs",
     "test:packaged": "node test/packaged.cjs",
+    "bench": "electron test/bench.cjs",
+    "test:meetings": "electron test/instant.cjs && electron test/meeting-recovery.cjs && electron test/performance.cjs && electron test/meet-now-e2e.cjs",
     "pack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && electron-builder --mac --dir --publish never",
     "dist": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && electron-builder --mac dmg --publish never"
   },

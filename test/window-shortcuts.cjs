@@ -10,6 +10,12 @@ let profile;
 let closeChoice = 1;
 let closePrompts = 0;
 let closeDetail;
+let meetingTabCloseChoice = 0;
+let meetingTabClosePrompts = 0;
+let meetingTabCloseOptions;
+let meetingNavigationChoice = 0;
+let meetingNavigationPrompts = 0;
+let meetingNavigationOptions;
 app.on('window-all-closed', () => {});
 app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 
@@ -35,6 +41,16 @@ async function run() {
   dialog.showMessageBoxSync = (...args) => {
     const options = args.at(-1);
     if (options.title === 'Repair Teams Preferences') return 0;
+    if (options.title === 'Close Meeting Tab?') {
+      meetingTabClosePrompts++;
+      meetingTabCloseOptions = options;
+      return meetingTabCloseChoice;
+    }
+    if (options.title === 'Leave Teams Meeting?') {
+      meetingNavigationPrompts++;
+      meetingNavigationOptions = options;
+      return meetingNavigationChoice;
+    }
     assert.equal(options.title, 'Close Teams Window?');
     closePrompts++;
     closeDetail = options.detail;
@@ -177,6 +193,16 @@ async function run() {
   const newId = controller.model.activeId;
   await main.webContents.executeJavaScript(`window.tabbar.action('pin', '${newId}')`);
   await waitFor(() => controller.model.tabs[0].id === newId && controller.model.active.pinned);
+  let pinnedContext;
+  const originalBuildMenu = Menu.buildFromTemplate;
+  Menu.buildFromTemplate = template => { pinnedContext = template; return { popup: () => {} }; };
+  try { controller.command('context', newId); } finally { Menu.buildFromTemplate = originalBuildMenu; }
+  let pinnedCloseAction;
+  const originalCommand = controller.command;
+  controller.command = (action, id) => { pinnedCloseAction = { action, id }; };
+  pinnedContext.find(item => item.label === 'Close Tab').click();
+  controller.command = originalCommand;
+  assert.deepEqual(pinnedCloseAction, { action: 'force-close', id: newId }, 'Pinned context close must retain its force-close behavior');
   press('W', ['meta']);
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(controller.model.tabs.length, 4, 'Cmd+W must not close a pinned tab');
@@ -196,6 +222,17 @@ async function run() {
   assert.equal(await contents.executeJavaScript('window.__bootNonce'), nonce);
   const returnToMeeting = Menu.getApplicationMenu().getMenuItemById('return-to-meeting');
   const dockReturn = () => app.dock.getMenu().items.find(item => item.label === 'Return to Meeting Window');
+  await waitFor(async () => await main.webContents.executeJavaScript('!!document.getElementById("meeting")'));
+  assert.deepEqual(await main.webContents.executeJavaScript(`(() => {
+    const meeting = document.getElementById('meeting');
+    return { hidden: meeting.hidden, next: meeting.nextElementSibling?.id,
+      appRegion: getComputedStyle(meeting).webkitAppRegion };
+  })()`), { hidden: true, next: 'new', appRegion: 'no-drag' });
+  const meetingWindows = main.meetingWindows;
+  assert.ok(meetingWindows, 'Meeting-window coordination must be attached to every Teams window');
+  assert.equal(typeof meetingWindows.status, 'function');
+  assert.equal(typeof meetingWindows.focusMeeting, 'function');
+  assert.equal(typeof meetingWindows.protects, 'function');
   assert.equal(returnToMeeting.enabled, false);
   const previous = controller.model.activeId;
   const absent = controller.model.open({ title: 'Absent', chatKey: 'absent', url: 'https://teams.cloud.microsoft/missing' });
@@ -205,11 +242,53 @@ async function run() {
   assert.equal(dockReturn().enabled, true);
   assert.equal(BrowserWindow.getAllWindows().length, 1, 'Meet Now must not open a window');
   assert.equal(main.getTabViewCount(), 1, 'Meet Now must keep the primary renderer');
+  const originalMeetingStatus = meetingWindows.status;
+  const originalFocusMeeting = meetingWindows.focusMeeting;
+  let tabbarMeetingStatus = 'active';
+  let tabbarMeetingFocuses = 0;
+  meetingWindows.status = () => tabbarMeetingStatus;
+  meetingWindows.focusMeeting = () => { tabbarMeetingFocuses++; };
+  controller.publishMeeting();
+  await waitFor(async () => await main.webContents.executeJavaScript('document.getElementById("meeting").textContent') === 'Return to meeting');
+  assert.deepEqual(await main.webContents.executeJavaScript(`(() => {
+    const meeting = document.getElementById('meeting');
+    return { hidden: meeting.hidden, disabled: meeting.disabled, tag: meeting.tagName,
+      tabIndex: meeting.tabIndex, label: meeting.getAttribute('aria-label') };
+  })()`), { hidden: false, disabled: false, tag: 'BUTTON', tabIndex: 0, label: 'Return to meeting' });
+  await main.webContents.executeJavaScript('document.getElementById("meeting").click()');
+  await waitFor(() => tabbarMeetingFocuses === 1);
+  const meetingWidth = await main.webContents.executeJavaScript('document.getElementById("meeting").getBoundingClientRect().width');
+  controller.hint('A deliberately long meeting hint that must stay within the tab bar instead of shrinking the return-to-meeting control.');
+  await waitFor(async () => await main.webContents.executeJavaScript('!document.getElementById("hint").hidden'));
+  const meetingHintLayout = await main.webContents.executeJavaScript(`(() => {
+    const meeting = document.getElementById('meeting');
+    const hint = document.getElementById('hint');
+    return { meetingWidth: meeting.getBoundingClientRect().width, meetingShrink: getComputedStyle(meeting).flexShrink,
+      hintWidth: hint.getBoundingClientRect().width, hintMaxWidth: getComputedStyle(hint).maxWidth };
+  })()`);
+  assert.equal(meetingHintLayout.meetingWidth, meetingWidth, 'Hints must not shrink the meeting pill');
+  assert.equal(meetingHintLayout.meetingShrink, '0');
+  assert.ok(meetingHintLayout.hintWidth <= 180, 'Hints must be visually capped');
+  assert.equal(meetingHintLayout.hintMaxWidth, '180px');
+  await main.webContents.executeJavaScript('document.getElementById("hint").hidden = true');
+  await main.webContents.executeJavaScript('window.tabbar.action("return-meeting", "not-meeting")');
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(tabbarMeetingFocuses, 1, 'Only the meeting pill ID may request a return');
+  tabbarMeetingStatus = 'recovery';
+  controller.publishMeeting();
+  await waitFor(async () => await main.webContents.executeJavaScript('document.getElementById("meeting").textContent') === 'Find meeting');
+  tabbarMeetingStatus = '';
+  controller.publishMeeting();
+  await waitFor(async () => await main.webContents.executeJavaScript('document.getElementById("meeting").hidden'));
+  meetingWindows.status = originalMeetingStatus;
+  meetingWindows.focusMeeting = originalFocusMeeting;
+  controller.publishMeeting();
   // Simulate Teams unmounting its chat list during the meeting.
   await contents.executeJavaScript(`window.chatList = document.querySelector('[data-tid=chat-list]'); window.chatList.remove()`);
   controller.open({ kind: 'view', chatKey: 'app:copilot-app', title: 'Copilot', url: controller.homeURL() });
   const otherView = controller.model.activeId;
   assert.notEqual(main.getTeamsWebContents(), contents);
+  await waitFor(async () => await main.webContents.executeJavaScript('!document.getElementById("meeting").hidden'));
   main.hide();
   returnToMeeting.click(returnToMeeting, main, {});
   assert.equal(controller.pending, null, 'Returning to the meeting must not trigger chat activation');
@@ -245,6 +324,52 @@ async function run() {
   assert.equal(main.getTabViewCount(), 1);
   controller.command('close', controller.model.activeId);
   await waitFor(() => controller.model.tabs.length === 1);
+  const primaryMeetingTab = controller.model.activeId;
+  const blockedChat = controller.model.open({ kind: 'chat', chatKey: 'blocked-chat', title: 'Blocked chat' });
+  controller.model.select(primaryMeetingTab); controller.publish();
+  const originalProtects = meetingWindows.protects;
+  const originalActivate = controller.activate;
+  let protectedChatActivations = 0;
+  controller.activate = (...args) => {
+    if (args[0]?.kind === 'chat') protectedChatActivations++;
+    return originalActivate(...args);
+  };
+  meetingWindows.protects = target => target === contents;
+  controller.select(blockedChat.id);
+  assert.equal(controller.model.activeId, primaryMeetingTab, 'A live primary call must block shared-chat selection before model changes');
+  assert.equal(controller.pending, null, 'Guarded chat selection must not activate the primary renderer');
+  assert.equal(protectedChatActivations, 0, 'Guarded chat selection must not send tabs:activate-chat');
+  controller.command('next');
+  controller.command('jump-2');
+  assert.equal(controller.model.activeId, primaryMeetingTab, 'Cycle and jump must not leave a live primary call');
+  assert.equal(protectedChatActivations, 0, 'Cycle and jump must reveal the call without chat activation');
+  const primaryPromptCount = meetingTabClosePrompts;
+  controller.command('close', primaryMeetingTab);
+  assert.equal(controller.model.activeId, primaryMeetingTab, 'Closing the active primary call must not change chats');
+  assert.ok(controller.model.tabs.some(tab => tab.id === primaryMeetingTab));
+  assert.equal(meetingTabClosePrompts, primaryPromptCount, 'Primary call tabs must block without a close confirmation');
+  controller.open({ kind: 'view', chatKey: 'app:guarded-view', title: 'Guarded view', url: controller.homeURL() });
+  const guardedViewTab = controller.model.activeId;
+  await waitFor(() => main.getTeamsWebContents() !== contents);
+  controller.command('close', primaryMeetingTab);
+  assert.equal(controller.model.activeId, guardedViewTab, 'A hidden live primary call must not be closed');
+  controller.command('force-close', primaryMeetingTab);
+  assert.equal(controller.model.activeId, guardedViewTab, 'A hidden live primary call must not be force-closed');
+  assert.ok(controller.model.tabs.some(tab => tab.id === primaryMeetingTab));
+  controller.command('close-others', guardedViewTab);
+  assert.equal(controller.model.activeId, guardedViewTab, 'Close Other Tabs must not remove a hidden live primary call');
+  assert.ok(controller.model.tabs.some(tab => tab.id === primaryMeetingTab));
+  assert.equal(meetingTabClosePrompts, primaryPromptCount, 'Hidden primary-call guards must not ask for confirmation');
+  controller.command('close', guardedViewTab);
+  await waitFor(() => controller.model.activeId === primaryMeetingTab && main.getTeamsWebContents() === contents);
+  assert.equal(protectedChatActivations, 0, 'Closing a dedicated view must reveal the protected primary without chat activation');
+  controller.select(blockedChat.id);
+  assert.equal(controller.model.activeId, primaryMeetingTab, 'A hidden primary call must win over another virtual chat');
+  assert.equal(protectedChatActivations, 0, 'Hidden-primary chat switches must use revealMeeting');
+  meetingWindows.protects = originalProtects;
+  controller.activate = originalActivate;
+  controller.command('force-close', blockedChat.id);
+  await waitFor(() => controller.model.tabs.length === 1 && controller.model.activeId === primaryMeetingTab);
   const teamsMenu = Menu.getApplicationMenu().items.find((item) =>
     item.submenu?.items.some((entry) => entry.label === 'New Teams Window')).submenu;
   const newWindow = teamsMenu.items.find((item) => item.label === 'New Teams Window');
@@ -381,8 +506,14 @@ async function run() {
     'document.querySelectorAll("#metrics tr").length > 0',
   ));
   assert.ok(metricRequests > 0);
+  await waitFor(async () => await diagnostics.webContents.executeJavaScript(
+    '/^Meeting: [a-zA-Z]+ \\d+/.test(document.getElementById("meeting-diagnostics").textContent)',
+  ));
+  assert.match(await diagnostics.webContents.executeJavaScript(
+    'document.getElementById("meeting-diagnostics").textContent',
+  ), /^Meeting: [a-zA-Z]+ \d+/, 'Monitoring must show meeting diagnostics');
   diagnostics.hide();
-  if (!nativeFocusedWindow.call(BrowserWindow) && !await diagnostics.webContents.executeJavaScript('document.hidden')) {
+  if (!await diagnostics.webContents.executeJavaScript('document.hidden')) {
     await diagnostics.webContents.executeJavaScript(`Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange'));`);
   }
   await waitFor(async () => await diagnostics.webContents.executeJavaScript('document.hidden'));
@@ -390,7 +521,9 @@ async function run() {
   await new Promise(resolve => setTimeout(resolve, 2200));
   assert.equal(metricRequests, hiddenRequests, 'Monitoring must pause while hidden');
   diagnostics.show();
-  if (!nativeFocusedWindow.call(BrowserWindow)) await diagnostics.webContents.executeJavaScript(`Object.defineProperty(document, 'hidden', { configurable: true, value: false }); document.dispatchEvent(new Event('visibilitychange'));`);
+  if (await diagnostics.webContents.executeJavaScript('document.hidden')) {
+    await diagnostics.webContents.executeJavaScript(`Object.defineProperty(document, 'hidden', { configurable: true, value: false }); document.dispatchEvent(new Event('visibilitychange'));`);
+  }
   await waitFor(() => metricRequests > hiddenRequests);
   await diagnostics.webContents.executeJavaScript('document.getElementById("monitor").click()');
   const stoppedRequests = metricRequests;
@@ -468,11 +601,69 @@ async function run() {
   await waitFor(async () => !viewCompanion.getTeamsWebContents().isLoading() && await viewCompanion.getTeamsWebContents().executeJavaScript('window.selectedApp') === 'chat');
   controller.select(sarah.id);
   await waitFor(() => main.getTeamsWebContents() === contents);
-  returnToMeeting.click(returnToMeeting, viewCompanion, {});
+  await waitFor(async () => await main.webContents.executeJavaScript('document.getElementById("meeting").textContent') === 'Return to meeting');
+  await main.webContents.executeJavaScript('document.getElementById("meeting").click()');
   await waitFor(() => controller.model.activeId === meetingTab && main.getTeamsWebContents() === meetingView);
   assert.equal(await meetingView.executeJavaScript('!!document.getElementById("hangup-button")'), true);
+  assert.equal(meetingWindows.protects(meetingView), true, 'The dedicated call renderer must be protected');
   viewCompanion.close();
   await waitFor(() => viewCompanion.isDestroyed());
+  const meetingNonce = await meetingView.executeJavaScript('window.__bootNonce');
+  const viewMenu = Menu.getApplicationMenu().items.find(item => item.label === 'View').submenu;
+  const reloadItems = ['Reload', 'Hard Reload'].map(label => viewMenu.items.find(item => item.label === label));
+  const originalProtectsActive = meetingWindows.protectsActive;
+  meetingWindows.protectsActive = () => false;
+  try {
+    const promptsBeforeReload = meetingNavigationPrompts;
+    main.focus();
+    for (const item of reloadItems) item.click(item, main, {});
+    assert.equal(meetingNavigationPrompts, promptsBeforeReload + 2,
+      'Protected pending recovery must confirm both real menu reload actions');
+    assert.deepEqual(meetingNavigationOptions.buttons, ['Cancel', 'Reload']);
+    assert.equal(meetingNavigationOptions.defaultId, 0);
+    assert.equal(meetingNavigationOptions.cancelId, 0);
+    assert.equal(await meetingView.executeJavaScript('window.__bootNonce'), meetingNonce,
+      'Cancelling a real menu reload must preserve the protected meeting renderer');
+    let reloadPrevented = false;
+    meetingView.emit('before-input-event', { preventDefault: () => { reloadPrevented = true; } },
+      { type: 'keyDown', key: 'r', meta: true, control: false, alt: false, shift: false });
+    assert.equal(reloadPrevented, true, 'Cmd+R must be consumed while recovery is protected');
+    assert.equal(meetingNavigationPrompts, promptsBeforeReload + 3,
+      'Cmd+R must confirm before reloading protected pending recovery');
+    assert.equal(await meetingView.executeJavaScript('window.__bootNonce'), meetingNonce,
+      'Cancelling Cmd+R must preserve the protected meeting renderer');
+  } finally {
+    meetingWindows.protectsActive = originalProtectsActive;
+  }
+  controller.command('back');
+  controller.command('forward');
+  controller.command('reload');
+  controller.command('hard-reload');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(await meetingView.executeJavaScript('window.__bootNonce'), meetingNonce, 'Protected call views must not navigate or reload');
+  const protectedTabCount = controller.model.tabs.length;
+  meetingTabCloseChoice = 0;
+  meetingTabClosePrompts = 0;
+  press('W', ['meta']);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(meetingTabClosePrompts, 1, 'Cmd+W must confirm before closing a protected meeting tab');
+  assert.deepEqual(meetingTabCloseOptions.buttons, ['Cancel', 'Close Tab']);
+  assert.equal(meetingTabCloseOptions.defaultId, 0);
+  assert.equal(meetingTabCloseOptions.cancelId, 0);
+  assert.equal(controller.model.tabs.length, protectedTabCount);
+  let meetingContext;
+  const buildMenu = Menu.buildFromTemplate;
+  Menu.buildFromTemplate = template => { meetingContext = template; return { popup: () => {} }; };
+  try { controller.command('context', meetingTab); } finally { Menu.buildFromTemplate = buildMenu; }
+  meetingContext.find(item => item.label === 'Close Tab').click();
+  assert.equal(meetingTabClosePrompts, 2, 'The tab menu must confirm before closing a protected meeting tab');
+  controller.command('close-others', sarah.id);
+  assert.equal(meetingTabClosePrompts, 3, 'Close Other Tabs must confirm before destroying a protected meeting tab');
+  controller.command('force-close', meetingTab);
+  assert.equal(meetingTabClosePrompts, 4, 'Force-close must confirm before destroying a protected meeting tab');
+  assert.equal(meetingView.isDestroyed(), false, 'Cancel must preserve the protected meeting renderer');
+  assert.equal(controller.model.tabs.length, protectedTabCount);
+  meetingTabCloseChoice = 1;
   controller.command('force-close', meetingTab);
   await waitFor(() => meetingView.isDestroyed());
   await waitFor(() => !returnToMeeting.enabled);
@@ -485,8 +676,12 @@ async function run() {
   await secondaryPrimary.executeJavaScript(`document.body.insertAdjacentHTML('beforeend', '<button id="hangup-button">Leave</button>')`);
   await waitFor(() => returnToMeeting.enabled);
   closeChoice = 0;
-  secondary.close();
+  const promptsBeforeSecondaryShortcut = closePrompts;
+  const meetingPromptsBeforeSecondaryShortcut = meetingTabClosePrompts;
+  secondary.tabController.command('close-window-or-tab');
   assert.match(closeDetail, /Leave control/, 'Warn specifically about the detected meeting');
+  assert.equal(closePrompts, promptsBeforeSecondaryShortcut + 1, 'Secondary close must show one window confirmation');
+  assert.equal(meetingTabClosePrompts, meetingPromptsBeforeSecondaryShortcut, 'Secondary close must not add a tab confirmation');
   await secondaryPrimary.executeJavaScript(`document.getElementById('hangup-button').hidden = true`);
   await waitFor(() => !returnToMeeting.enabled);
   assert.equal(secondary.isDestroyed(), false, 'Cancel must preserve the window');

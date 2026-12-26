@@ -31,6 +31,22 @@ function displayState(state) {
   byId('version').textContent = `Teams-electron - version ${state.version}`;
 }
 
+// Mirror of sanitizeMeetingDiagnostics in desktop.cjs: the renderer only
+// ever shows short camelCase keys with non-negative safe-integer counts.
+const meetingDiagnosticKeyPattern = /^[a-z][a-zA-Z]{0,31}$/;
+const maxMeetingDiagnosticEntries = 12;
+
+function meetingDiagnosticsText(counters) {
+  if (!counters || typeof counters !== 'object' || Array.isArray(counters)) return '';
+  const entries = Object.entries(counters)
+    .filter(([key, value]) => meetingDiagnosticKeyPattern.test(key) &&
+      typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .slice(0, maxMeetingDiagnosticEntries);
+  if (!entries.length) return '';
+  return `Meeting: ${entries.map(([key, value]) => `${key} ${value === 0 ? 0 : value}`).join(', ')}`;
+}
+
 function stopMonitoring() {
   monitoring = false;
   generation++;
@@ -39,6 +55,7 @@ function stopMonitoring() {
   byId('monitor-status').textContent = 'Not monitoring';
   byId('metrics').replaceChildren();
   byId('totals').textContent = '';
+  byId('meeting-diagnostics').textContent = '';
 }
 
 async function sample() {
@@ -67,6 +84,15 @@ async function sample() {
     byId('totals').textContent = `${metrics.length} processes - summed resident memory: ${
       metrics.reduce((sum, metric) => sum + metric.memoryMiB, 0).toFixed(0)} MiB`;
     byId('monitor-status').textContent = 'Monitoring locally - refreshing every 2 seconds';
+    try {
+      const counters = await window.desktop.meetingDiagnostics?.();
+      if (current !== generation || !monitoring || document.hidden) return;
+      byId('meeting-diagnostics').textContent =
+        meetingDiagnosticsText(counters) || 'Meeting: unavailable';
+    } catch {
+      if (current !== generation || !monitoring || document.hidden) return;
+      byId('meeting-diagnostics').textContent = 'Meeting: unavailable';
+    }
     timer = setTimeout(sample, 2000);
   } catch (error) {
     if (current !== generation) return;

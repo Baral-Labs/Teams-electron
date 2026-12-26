@@ -2,6 +2,14 @@ const tabs = document.getElementById('tabs');
 let hintTimer;
 let activeId;
 window.tabbar.onState(state => {
+  const meeting = document.getElementById('meeting');
+  const meetingLabel = state.meeting === 'active' ? 'Return to meeting' :
+    state.meeting === 'recovery' ? 'Find meeting' : '';
+  meeting.hidden = !meetingLabel;
+  meeting.disabled = !meetingLabel;
+  meeting.textContent = meetingLabel;
+  meeting.title = meetingLabel;
+  meeting.setAttribute('aria-label', meetingLabel || 'Meeting');
   const scroll = tabs.scrollLeft;
   tabs.replaceChildren(...state.tabs.map(tab => {
     const item = document.createElement('div');
@@ -26,6 +34,6 @@ window.tabbar.onState(state => {
 });
 window.tabbar.onHint(message => { const hint = document.getElementById('hint'); hint.textContent = message; hint.hidden = false; clearTimeout(hintTimer); hintTimer = setTimeout(() => { hint.hidden = true; }, 3000); });
 window.tabbar.onQuitWarning(visible => { document.getElementById('quit').hidden = !visible; });
-document.querySelectorAll('[data-action]').forEach(button => button.addEventListener('click', () => window.tabbar.action(button.dataset.action)));
+document.querySelectorAll('[data-action]').forEach(button => button.addEventListener('click', () => window.tabbar.action(button.dataset.action, button.dataset.id)));
 document.getElementById('bar').addEventListener('dblclick', event => { if (event.target.id === 'bar' || event.target.id === 'tabs' || event.target.id === 'drag') window.tabbar.action('new'); });
 window.tabbar.ready();

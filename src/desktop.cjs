@@ -2,6 +2,25 @@ const { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, systemPreferences
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 
+// Meeting diagnostics are counters supplied by meetingWindows.diagnostics().
+// Only short, purely alphabetic camelCase keys with non-negative safe-integer
+// counts may cross to the renderer; everything else (text, URLs, names,
+// nested data, ...) is dropped. Keys are sorted and capped for a small line.
+const meetingDiagnosticKeyPattern = /^[a-z][a-zA-Z]{0,31}$/;
+const maxMeetingDiagnosticEntries = 12;
+
+function sanitizeMeetingDiagnostics(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const entries = [];
+  for (const [key, value] of Object.entries(input)) {
+    if (!meetingDiagnosticKeyPattern.test(key) ||
+        typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) continue;
+    entries.push([key, value === 0 ? 0 : value]);
+  }
+  entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return Object.fromEntries(entries.slice(0, maxMeetingDiagnosticEntries));
+}
+
 function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
   meetingWindows, teamsWindows, requestMedia, testNotification, reportError, onLoginChange }) {
   const panels = new Map();
@@ -111,6 +130,14 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
       memoryMiB: metric.memory.workingSetSize / 1024,
     }));
   }, 'diagnostics');
+  handle('desktop:meeting-diagnostics', () => {
+    try {
+      if (typeof meetingWindows?.diagnostics !== 'function') return {};
+      return sanitizeMeetingDiagnostics(meetingWindows.diagnostics());
+    } catch {
+      return {};
+    }
+  }, 'diagnostics');
 
   function openPanel(kind) {
     let window = panels.get(kind);
@@ -181,4 +208,4 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
   return { openPanel, refresh, update, state };
 }
 
-module.exports = { configureDesktop };
+module.exports = { configureDesktop, sanitizeMeetingDiagnostics };
