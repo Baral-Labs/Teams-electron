@@ -377,6 +377,44 @@ async function run() {
   assert.ok(teamsMenu.items.some((item) => item.label === 'Close Tab or Window'));
   const settingsMenu = Menu.getApplicationMenu().items.find((item) =>
     item.submenu?.items.some((entry) => entry.label === 'Teams Notifications')).submenu;
+  const aboutItem = Menu.getApplicationMenu().getMenuItemById('about-teams-electron');
+  assert.equal(aboutItem.label, 'About Teams-electron');
+  aboutItem.click(aboutItem, main, {});
+  await waitFor(() => BrowserWindow.getAllWindows().length === 2);
+  const about = BrowserWindow.getAllWindows().find(window => window !== main);
+  await waitFor(() => !about.webContents.isLoading());
+   await waitFor(async () => await about.webContents.executeJavaScript(
+     '!!document.getElementById("about-version").textContent',
+   ));
+   const aboutLinkBounds = await about.webContents.executeJavaScript(`(() => {
+     const { height, bottom } = document.querySelector('#about footer a').getBoundingClientRect();
+     return { height, bottom, innerHeight };
+   })()`);
+   assert.ok(aboutLinkBounds.height > 0, 'The About attribution link must be visible');
+   assert.ok(aboutLinkBounds.bottom <= aboutLinkBounds.innerHeight,
+     'The About attribution link must fit in the viewport without scrolling');
+   assert.equal(await about.webContents.executeJavaScript(
+     'document.getElementById("about-version").textContent',
+   ), `Version ${app.getVersion()}`);
+  assert.deepEqual(await about.webContents.executeJavaScript(`(() => {
+    const link = document.querySelector('#about footer a');
+    return { text: link.textContent, href: link.getAttribute('href'), tag: link.tagName, tabIndex: link.tabIndex };
+  })()`), {
+    text: 'Built by Baral Labs', href: 'https://baral-labs.com/', tag: 'A', tabIndex: 0,
+  });
+  const baralLabsLinks = [];
+  const originalAboutOpenExternal = shell.openExternal;
+  shell.openExternal = async url => { baralLabsLinks.push(url); };
+  const aboutURL = about.webContents.getURL();
+  try {
+    await about.webContents.executeJavaScript('document.querySelector("#about footer a").click()');
+    await waitFor(() => baralLabsLinks.length === 1);
+    assert.deepEqual(baralLabsLinks, ['https://baral-labs.com/']);
+    assert.equal(about.webContents.getURL(), aboutURL, 'The About panel must not navigate to the attribution site');
+    assert.equal(about.isDestroyed(), false, 'Opening the attribution site must leave the About panel unchanged');
+  } finally { shell.openExternal = originalAboutOpenExternal; }
+  about.close();
+  await waitFor(() => about.isDestroyed());
   const notifications = settingsMenu.items.find((item) => item.label === 'Teams Notifications');
   const login = settingsMenu.items.find((item) => item.label === 'Launch at Login');
   assert.equal(login.enabled, false, 'Source Electron runs must not register themselves at login');
@@ -431,6 +469,10 @@ async function run() {
   await waitFor(async () => await preferences.webContents.executeJavaScript(
     '!!document.getElementById("version").textContent',
   ));
+  assert.deepEqual(await preferences.webContents.executeJavaScript(`(() => {
+    const link = document.querySelector('#preferences footer a');
+    return { text: link.textContent, href: link.getAttribute('href') };
+  })()`), { text: 'Built by Baral Labs', href: 'https://baral-labs.com/' });
   assert.equal(await preferences.webContents.executeJavaScript('typeof require'), 'undefined');
   assert.equal(await preferences.webContents.executeJavaScript(
     'document.getElementById("menu-bar-icon").checked',
@@ -500,6 +542,10 @@ async function run() {
   await waitFor(() => BrowserWindow.getAllWindows().length === 2);
   const diagnostics = BrowserWindow.getAllWindows().find(window => window !== main);
   await waitFor(() => !diagnostics.webContents.isLoading());
+  assert.deepEqual(await diagnostics.webContents.executeJavaScript(`(() => {
+    const link = document.querySelector('#diagnostics footer a');
+    return { text: link.textContent, href: link.getAttribute('href') };
+  })()`), { text: 'Built by Baral Labs', href: 'https://baral-labs.com/' });
   assert.equal(metricRequests, 0, 'Opening Diagnostics alone must not start monitoring');
   await diagnostics.webContents.executeJavaScript('document.getElementById("monitor").click()');
   await waitFor(async () => await diagnostics.webContents.executeJavaScript(

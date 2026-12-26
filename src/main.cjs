@@ -94,6 +94,10 @@ function configureWebContents(contents, options = {}) {
   const fixture = fixtureOrigin(options.fixtureOrigin);
   const route = (event, redirect = false) => {
     if (!event.isMainFrame) return;
+    if (BrowserWindow.fromWebContents(contents)?.isDesktopPanel) {
+      event.preventDefault();
+      return;
+    }
     if (fixture && fixtureOrigin(event.url) === fixture) return;
     const action = classifyURL(event.url);
     // External links already route through the system browser. Only an active
@@ -640,7 +644,7 @@ function start() {
     };
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { label: 'Teams-electron', submenu: [
-        { role: 'about' }, { type: 'separator' },
+        { id: 'about-teams-electron', label: 'About Teams-electron', click: () => desktop.openPanel('about') }, { type: 'separator' },
         { label: 'Preferences...', accelerator: 'CmdOrCtrl+,', click: () => desktop.openPanel('preferences') },
         { type: 'separator' }, { role: 'services' },
         { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },

@@ -34,6 +34,7 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
     notifications: 'x-apple.systempreferences:com.apple.Notifications-Settings.extension',
     login: 'x-apple.systempreferences:com.apple.LoginItems-Settings.extension',
   };
+  const baralLabsURL = 'https://baral-labs.com/';
 
   function state() {
     const login = app.getLoginItemSettings();
@@ -138,18 +139,24 @@ function configureDesktop({ getSettings, updateSettings, focusMain, openWindow,
       return {};
     }
   }, 'diagnostics');
+  handle('desktop:open-baral-labs', async () => {
+    await shell.openExternal(baralLabsURL);
+  });
 
   function openPanel(kind) {
     let window = panels.get(kind);
     if (!window || window.isDestroyed()) {
+      const about = kind === 'about';
       window = new BrowserWindow({
-        title: kind === 'preferences' ? 'Teams-electron Preferences' : 'Teams-electron Diagnostics',
-        width: 680, height: 720, minWidth: 560, minHeight: 520, show: false,
+        title: about ? 'About Teams-electron' : kind === 'preferences' ? 'Teams-electron Preferences' : 'Teams-electron Diagnostics',
+        width: about ? 420 : 680, height: about ? 280 : 720,
+        minWidth: about ? 360 : 560, minHeight: about ? 240 : 520, show: false,
         webPreferences: {
           nodeIntegration: false, contextIsolation: true, sandbox: true,
           preload: join(__dirname, 'ui-preload.cjs'),
         },
       });
+      window.isDesktopPanel = true;
       panels.set(kind, window);
       window.once('closed', () => panels.delete(kind));
       window.once('ready-to-show', () => { if (!window.isDestroyed()) window.show(); });

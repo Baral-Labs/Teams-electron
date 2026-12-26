@@ -11,6 +11,11 @@
 <body>
   <header><span class="eyebrow">TEAMS-ELECTRON</span><h1 id="heading">Preferences</h1><p id="subtitle"></p></header>
   <p id="error" role="alert" hidden></p>
+  <main id="about" hidden>
+    <p id="about-version"></p>
+    <p>GPL-3.0</p>
+    <footer class="app-footer"><a href="https://baral-labs.com/">Built by Baral Labs</a></footer>
+  </main>
   <main id="preferences" hidden>
     <section>
       <h2>Startup &amp; notifications</h2>
@@ -33,7 +38,7 @@
       <button id="request-media">Request Camera &amp; Microphone Access</button>
       <p>No permission is reset here. Changes made in macOS may require restarting Teams.</p>
     </section>
-    <footer id="version"></footer>
+    <footer class="app-footer"><span id="version"></span><a href="https://baral-labs.com/">Built by Baral Labs</a></footer>
   </main>
   <main id="diagnostics" hidden>
     <section>
@@ -48,6 +53,7 @@
       <p id="meeting-diagnostics"></p>
       <p>Resident memory includes shared pages. Its sum is not the same as Activity Monitor's memory footprint.</p>
     </section>
+    <footer class="app-footer"><a href="https://baral-labs.com/">Built by Baral Labs</a></footer>
   </main>
 </body>
 </html>

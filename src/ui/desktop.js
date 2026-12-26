@@ -31,6 +31,15 @@ function displayState(state) {
   byId('version').textContent = `Teams-electron - version ${state.version}`;
 }
 
+function initializeAttribution() {
+  for (const link of document.querySelectorAll('.app-footer a')) {
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      action(() => window.desktop.openBaralLabs());
+    });
+  }
+}
+
 // Mirror of sanitizeMeetingDiagnostics in desktop.cjs: the renderer only
 // ever shows short camelCase keys with non-negative safe-integer counts.
 const meetingDiagnosticKeyPattern = /^[a-z][a-zA-Z]{0,31}$/;
@@ -102,10 +111,19 @@ async function sample() {
 }
 
 async function initialize() {
-  const diagnostics = new URLSearchParams(location.search).get('view') === 'diagnostics';
-  byId(diagnostics ? 'diagnostics' : 'preferences').hidden = false;
-  byId('heading').textContent = diagnostics ? 'Diagnostics' : 'Preferences';
-  document.title = `Teams-electron ${diagnostics ? 'Diagnostics' : 'Preferences'}`;
+  const view = new URLSearchParams(location.search).get('view');
+  const diagnostics = view === 'diagnostics';
+  const about = view === 'about';
+  initializeAttribution();
+  byId(about ? 'about' : diagnostics ? 'diagnostics' : 'preferences').hidden = false;
+  document.body.classList.toggle('about-view', about);
+  byId('heading').textContent = about ? 'Teams-electron' : diagnostics ? 'Diagnostics' : 'Preferences';
+  document.title = `Teams-electron ${about ? 'About' : diagnostics ? 'Diagnostics' : 'Preferences'}`;
+  if (about) {
+    const state = await window.desktop.getState();
+    byId('about-version').textContent = `Version ${state.version}`;
+    return;
+  }
   if (diagnostics) {
     byId('subtitle').textContent = 'On-demand CPU and memory usage. No telemetry.';
     byId('monitor').addEventListener('click', () => {

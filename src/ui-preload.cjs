@@ -8,4 +8,5 @@ contextBridge.exposeInMainWorld('desktop', {
   testNotification: () => ipcRenderer.invoke('desktop:test-notification'),
   diagnostics: () => ipcRenderer.invoke('desktop:diagnostics'),
   meetingDiagnostics: () => ipcRenderer.invoke('desktop:meeting-diagnostics'),
+  openBaralLabs: () => ipcRenderer.invoke('desktop:open-baral-labs'),
 });
